@@ -1,4 +1,4 @@
-// Tiny shared layout helpers for console panels (coordinator-owned). Panels stay in their lane's file.
+// Tiny shared layout helpers for console panels. Each panel stays in its own file.
 import SwiftUI
 import BoothDesign
 

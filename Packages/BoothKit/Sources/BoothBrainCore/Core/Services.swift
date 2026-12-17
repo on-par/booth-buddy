@@ -1,5 +1,5 @@
-// Brain internal contracts (coordinator-owned). contracts-v1 plus additive contracts-v2: every new service method
-// has a default "unsupported" implementation below, so adapters compile untouched and lanes override in their own files.
+// Brain internal contracts. contracts-v1 plus additive contracts-v2: every new service method
+// has a default "unsupported" implementation below, so adapters compile untouched and each adapter overrides what it supports.
 import Foundation
 import BoothProtocol
 import BoothSupport

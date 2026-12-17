@@ -1,4 +1,4 @@
-// Overview tab: every lane's compact view on one adaptive grid. Cards dim when their area goes stale.
+// Overview tab: every area's compact view on one adaptive grid. Cards dim when their area goes stale.
 import SwiftUI
 import BoothDesign
 

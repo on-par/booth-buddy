@@ -1,4 +1,4 @@
-// Smoke cases owned by one lane. Append to the array; keep each case self-contained and restoring sim state.
+// Smoke cases for one area. Append to the array; keep each case self-contained and restoring sim state.
 import Foundation
 import BoothProtocol
 import BoothSupport

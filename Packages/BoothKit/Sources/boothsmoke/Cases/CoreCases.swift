@@ -1,4 +1,4 @@
-// Core command-path and lifecycle safety cases (coordinator-owned). Restart cases run last.
+// Core command-path and lifecycle safety cases. Restart cases run last.
 import Foundation
 import BoothProtocol
 import BoothSupport
