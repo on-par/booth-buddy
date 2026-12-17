@@ -228,7 +228,7 @@ public final class BrainRuntime: @unchecked Sendable {
         let switcher: SwitcherService
         switch cfg.atemMode {
         case .sim: switcher = SimSwitcherService()
-        case .live: switcher = ATEMSwitcherService(host: cfg.atem.host, mode: cfg.atem.mode)
+        case .live: switcher = ATEMSwitcherService(host: cfg.atem.host, mode: cfg.atem.mode, controlArmed: cfg.atem.controlArmed)
         case .off: switcher = OffSwitcherService()
         }
         // Sim adapters may expose their own loopback debug routes.
