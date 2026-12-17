@@ -6,6 +6,8 @@ import BoothDesign
 struct SwitcherLightingStrip: View {
     @Environment(AppModel.self) private var model
     @State private var showCues = false
+    @State private var showPreview = false
+    @State private var confirmCut = false
 
     private var atem: ATEMState { model.snapshot.atem }
     private var atemOffline: Bool {
@@ -14,6 +16,10 @@ struct SwitcherLightingStrip: View {
     }
     private var lighting: LightingState { model.snapshot.lighting }
     private var lastCue: LightCue? { lighting.cues.first { $0.id == lighting.lastCueId } }
+    /// A Brain that predates controlArmed sends nil; only an explicit false disarms.
+    private var atemDisarmed: Bool { atem.controlArmed == false }
+    private var canPreview: Bool { model.can("atem.preview") && !atemDisarmed && !atem.inputs.isEmpty }
+    private var canCut: Bool { model.can("atem.cut") && !atemDisarmed }
 
     var body: some View {
         HStack(alignment: .top, spacing: Theme.Space.xs) {
@@ -24,6 +30,17 @@ struct SwitcherLightingStrip: View {
             ForEach(lighting.cues) { cue in
                 Button(cue.name) { model.triggerCue(cue.id) }
             }
+            Button("Cancel", role: .cancel) {}
+        }
+        .confirmationDialog("Set preview", isPresented: $showPreview, titleVisibility: .visible) {
+            ForEach(atem.inputs) { input in
+                Button(input.longName.isEmpty ? input.shortName : input.longName) { model.setPreview(input.id) }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .confirmationDialog("Cut \(inputName(atem.previewInput)) to program? It goes on air.",
+                            isPresented: $confirmCut, titleVisibility: .visible) {
+            Button("Cut") { model.cut() }
             Button("Cancel", role: .cancel) {}
         }
     }
@@ -44,7 +61,32 @@ struct SwitcherLightingStrip: View {
                 badges
                 HStack(spacing: Theme.Space.xs) {
                     inputTile("PGM", input: atem.programInput, ring: Theme.Palette.live)
-                    inputTile("PVW", input: atem.previewInput, ring: Theme.Palette.ready)
+                    if canPreview {
+                        Button { showPreview = true } label: { inputTile("PVW", input: atem.previewInput, ring: Theme.Palette.ready) }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Preview \(inputName(atem.previewInput))")
+                            .accessibilityHint("Choose the preview input")
+                    } else {
+                        inputTile("PVW", input: atem.previewInput, ring: Theme.Palette.ready)
+                    }
+                }
+                if atemDisarmed {
+                    Text("Switcher control disarmed on the Brain")
+                        .font(Theme.Font.footnote).foregroundStyle(Theme.Palette.text3)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if canCut {
+                    Button { confirmCut = true } label: {
+                        Label("Cut", systemImage: "scissors")
+                            .font(Theme.Font.footnote.weight(.semibold))
+                            .foregroundStyle(Theme.Palette.text)
+                            .frame(maxWidth: .infinity, minHeight: Theme.Size.minTouch)
+                            .background(Theme.Palette.surface2, in: Capsule())
+                            .overlay(Capsule().stroke(Theme.Palette.hairlineStrong, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(atem.previewInput == nil || atem.inTransition == true)
+                    .accessibilityLabel("Cut preview to program")
+                    .accessibilityHint("Asks to confirm first")
                 }
             }
         }
@@ -70,8 +112,12 @@ struct SwitcherLightingStrip: View {
         return base + max(0, Int((model.brainNowMs - atem.asOfMs) / 1000))
     }
 
+    private func inputName(_ input: Int?) -> String {
+        atem.inputs.first { $0.id == input }?.shortName ?? (input.map { "\($0)" } ?? "--")
+    }
+
     private func inputTile(_ label: String, input: Int?, ring: Color) -> some View {
-        let name = atem.inputs.first { $0.id == input }?.shortName ?? (input.map { "\($0)" } ?? "--")
+        let name = inputName(input)
         return VStack(spacing: 2) {
             Text(label).font(Theme.Font.caption).foregroundStyle(ring)
             Text(name).font(Theme.Font.callout.weight(.semibold)).foregroundStyle(Theme.Palette.text)
@@ -90,27 +136,79 @@ struct SwitcherLightingStrip: View {
             Text("LIGHTING").font(Theme.Font.caption).kerning(0.6).foregroundStyle(Theme.Palette.text3)
             Button { showCues = true } label: {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(lastCue?.name ?? "No cue sent")
+                    Text(lastTitle)
                         .font(Theme.Font.callout.weight(.semibold)).foregroundStyle(Theme.Palette.text).lineLimit(1)
                     if let sub = lastCue?.subtitle, !sub.isEmpty {
                         Text(sub).font(Theme.Font.footnote).foregroundStyle(Theme.Palette.text2).lineLimit(1)
                     }
-                    Text("last sent").font(Theme.Font.footnote).foregroundStyle(Theme.Palette.text3)
+                    if let sent = sentText {
+                        Text(sent).font(Theme.Font.footnote).foregroundStyle(Theme.Palette.text3)
+                            .lineLimit(1).minimumScaleFactor(0.7)
+                    }
                 }
                 .frame(maxWidth: .infinity, minHeight: Theme.Size.minTouch, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(lighting.cues.isEmpty)
-            Button { model.nextCue() } label: {
-                Label("Next cue", systemImage: "forward.end.fill")
-                    .font(Theme.Font.footnote.weight(.semibold))
-                    .foregroundStyle(Theme.Palette.accent)
-                    .frame(maxWidth: .infinity, minHeight: Theme.Size.minTouch)
-                    .background(Theme.Palette.accentSoft, in: Capsule())
+            .accessibilityHint("Choose a lighting cue to send")
+            if showNext || showPrevious {
+                HStack(spacing: Theme.Space.xs) {
+                    if showPrevious {
+                        stepButton(showNext ? nil : "Previous cue", label: "Previous cue", system: "backward.end.fill") {
+                            model.previousCue()
+                        }
+                    }
+                    if showNext {
+                        stepButton(showPrevious ? nil : "Next cue", label: "Next cue", system: "forward.end.fill") {
+                            model.nextCue()
+                        }
+                    }
+                }
             }
-            .buttonStyle(.plain)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Older Brains send no nextConfigured: keep Next as before. Previous needs an explicit true.
+    private var showNext: Bool { lighting.nextConfigured ?? true }
+    private var showPrevious: Bool { lighting.previousConfigured == true }
+
+    /// After next / previous the Brain clears lastCueId: no cue is named, only the step that was sent.
+    private var stepAction: String? {
+        guard lighting.lastCueId == nil, let a = lighting.lastAction, a == "next" || a == "previous" else { return nil }
+        return a
+    }
+
+    private var lastTitle: String {
+        if let lastCue { return lastCue.name }
+        if let stepAction { return stepAction == "next" ? "Next" : "Previous" }
+        return "No cue sent"
+    }
+
+    /// Lighting is send-only: never shown as confirmed.
+    private var sentText: String? {
+        guard let ms = lighting.lastSentMs, lastCue != nil || stepAction != nil else { return nil }
+        let time = Self.clock.string(from: Date(timeIntervalSince1970: Double(ms - model.clockOffsetMs) / 1000))
+        return "\(stepAction.map { "\($0) " } ?? "")sent \(time) · unconfirmed"
+    }
+
+    private static let clock: DateFormatter = {
+        let f = DateFormatter(); f.dateFormat = "HH:mm:ss"; return f
+    }()
+
+    /// Title nil = icon only (both buttons share a half-width card).
+    private func stepButton(_ title: String?, label: String, system: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Group {
+                if let title { Label(title, systemImage: system) } else { Image(systemName: system) }
+            }
+            .font(Theme.Font.footnote.weight(.semibold))
+            .foregroundStyle(Theme.Palette.accent)
+            .frame(maxWidth: .infinity, minHeight: Theme.Size.minTouch)
+            .background(Theme.Palette.accentSoft, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 }
