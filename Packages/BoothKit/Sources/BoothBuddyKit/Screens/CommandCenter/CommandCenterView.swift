@@ -11,6 +11,7 @@ public struct CommandCenterView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.Space.s) {
                 topRow
+                DevicesHealthRow()
                 Text("Command Center")
                     .font(Theme.Font.largeTitle)
                     .foregroundStyle(Theme.Palette.text)

@@ -29,7 +29,47 @@ struct SlidesCard: View {
                 .foregroundStyle(Theme.Palette.warning)
                 .padding(.horizontal, Theme.Space.xxs)
             }
+            if let timers = pp.timers, !timers.isEmpty {
+                Card(padding: 12) {
+                    VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                        Text("TIMERS").font(Theme.Font.caption).kerning(0.6).foregroundStyle(Theme.Palette.text3)
+                        ForEach(timers) { timerRow($0) }
+                    }
+                }
+            }
         }
+    }
+
+    private func timerRow(_ t: PPTimerState) -> some View {
+        let running = t.state == "running"
+        return HStack(spacing: Theme.Space.xs) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(t.name).font(Theme.Font.callout).foregroundStyle(Theme.Palette.text).lineLimit(1)
+                Text(t.state).font(Theme.Font.footnote).foregroundStyle(Theme.Palette.text3).lineLimit(1)
+            }
+            Spacer(minLength: Theme.Space.xxs)
+            Text(t.display)
+                .font(Theme.Font.headline.monospacedDigit())
+                .foregroundStyle(t.state == "overrun" ? Theme.Palette.warning : Theme.Palette.text)
+                .lineLimit(1)
+            timerButton(running ? "stop.fill" : "play.fill", label: "\(running ? "Stop" : "Start") \(t.name)") {
+                model.timer(t.id, running ? .stop : .start)
+            }
+            timerButton("arrow.counterclockwise", label: "Reset \(t.name)") { model.timer(t.id, .reset) }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    private func timerButton(_ system: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: system)
+                .font(Theme.Font.callout.weight(.semibold))
+                .foregroundStyle(Theme.Palette.text)
+                .frame(width: Theme.Size.minTouch, height: Theme.Size.minTouch)
+                .background(Theme.Palette.surface2, in: Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 
     private var slideCounter: String? {

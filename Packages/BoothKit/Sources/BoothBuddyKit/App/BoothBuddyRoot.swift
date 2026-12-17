@@ -38,6 +38,11 @@ public struct BoothBuddyRoot: View {
             }
         }
         .overlay(alignment: .top) { overlays }
+        .confirmationDialog(model.pendingConfirm?.title ?? "", isPresented: confirmShown,
+                            titleVisibility: .visible, presenting: model.pendingConfirm) { p in
+            Button(p.actionTitle) { model.confirmPending(p) }
+            Button("Cancel", role: .cancel) { model.cancelPending() }
+        }
         .environment(model)
         .preferredColorScheme(.dark)
         .tint(Theme.Palette.accent)
@@ -50,8 +55,26 @@ public struct BoothBuddyRoot: View {
         }
     }
 
+    private var confirmShown: Binding<Bool> {
+        Binding(get: { model.pendingConfirm != nil }, set: { if !$0 { model.cancelPending() } })
+    }
+
     @ViewBuilder private var overlays: some View {
         VStack(spacing: Theme.Space.xs) {
+            if let notice = model.notice {
+                Button { model.dismissNotice() } label: {
+                    Label(notice, systemImage: "exclamationmark.circle.fill")
+                        .font(Theme.Font.callout.weight(.semibold))
+                        .foregroundStyle(Theme.Palette.canvas)
+                        .multilineTextAlignment(.leading)
+                        .padding(.horizontal, Theme.Space.s)
+                        .padding(.vertical, Theme.Space.xs)
+                        .frame(maxWidth: .infinity, minHeight: Theme.Size.minTouch, alignment: .leading)
+                        .background(Theme.Palette.warning, in: RoundedRectangle(cornerRadius: Theme.Radius.tile, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Dismiss message")
+            }
             if let banner = model.banner {
                 Label(banner, systemImage: "wifi.slash")
                     .font(Theme.Font.callout.weight(.semibold))

@@ -26,17 +26,7 @@ struct RundownList: View {
                     }
                 }
             }
-            if let name = model.snapshot.pco.controllerName, model.snapshot.pco.canControl == false {
-                HStack {
-                    Text("Controlled by \(name)").font(Theme.Font.footnote).foregroundStyle(Theme.Palette.text2)
-                    Spacer()
-                    Button("Take control") { model.takePCOControl() }
-                        .font(Theme.Font.callout.weight(.semibold))
-                        .foregroundStyle(Theme.Palette.accent)
-                        .frame(minHeight: Theme.Size.minTouch)
-                }
-                .padding(.horizontal, Theme.Space.xxs)
-            }
+            controlRow
             HStack(spacing: Theme.Space.xs) {
                 Button { model.previousPCO() } label: {
                     Label("Previous", systemImage: "backward.end")
@@ -57,6 +47,40 @@ struct RundownList: View {
                 Button("Cancel", role: .cancel) {}
             }
         }
+    }
+
+    /// controllerIsMe present: take / release via pco.control. Absent (older Brain): the legacy take row.
+    @ViewBuilder private var controlRow: some View {
+        let pco = model.snapshot.pco
+        switch pco.controllerIsMe {
+        case .some(true):
+            controlLine("You control PCO Live", button: "Release", hint: "Gives up PCO Live control") {
+                model.releasePCOControl()
+            }
+        case .some(false):
+            controlLine(pco.controllerName.map { "Controlled by \($0)" } ?? "No one controls PCO Live",
+                        button: "Take control", hint: "Makes this phone the PCO Live controller") {
+                model.takePCOControl()
+            }
+        case .none:
+            if let name = pco.controllerName, pco.canControl == false {
+                controlLine("Controlled by \(name)", button: "Take control", hint: nil) { model.takePCOControl() }
+            }
+        }
+    }
+
+    private func controlLine(_ text: String, button: String, hint: String?, action: @escaping () -> Void) -> some View {
+        HStack {
+            Text(text).font(Theme.Font.footnote).foregroundStyle(Theme.Palette.text2)
+            Spacer()
+            Button(button, action: action)
+                .font(Theme.Font.callout.weight(.semibold))
+                .foregroundStyle(Theme.Palette.accent)
+                .frame(minWidth: Theme.Size.minTouch, minHeight: Theme.Size.minTouch)
+                .contentShape(Rectangle())
+                .accessibilityHint(hint ?? "")
+        }
+        .padding(.horizontal, Theme.Space.xxs)
     }
 
     private func startText(_ item: PlanItem) -> String {
