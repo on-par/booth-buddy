@@ -1,46 +1,52 @@
-// LANE E. Native read-only ATEM service. Frozen surface: init(host:mode:), SwitcherService.
+// Native ATEM service (ATEM Mini Pro ISO). Reads program/preview/inputs/macros/stream/record/transition state and,
+// only when atem.controlArmed, sends switcher writes. Every write checks its expect* values against the current
+// state first (stale_state), waits for the switcher's ACK, then for the matching state update (read-back).
 import Foundation
 
 public final class ATEMSwitcherService: SwitcherService, @unchecked Sendable {
     private let host: String
     private let mode: BrainConfig.ATEMMode
+    private let controlArmed: Bool
     private let queue = DispatchQueue(label: "booth.atem")
     private let log = Log("ATEM")
     private var hub: BrainHub?
     private var client: ATEMClient?
-    private var sim: SimSwitcherService?
     private var publishTimer: DispatchSourceTimer?
+
+    /// How long a write waits for the switcher to report the new state.
+    static let readBackTimeout: TimeInterval = 1.5
 
     // State (all on `queue`).
     private var state = ATEMState()
     private var inputs: [Int: ATEMInput] = [:]
+    private var macros: [Int: String] = [:]          // used macro slots only
+    private var runningMacro: Int?
     private var linkUp = false
     private var streamBase: (sec: Int, at: TimeInterval)?
     private var recordBase: (sec: Int, at: TimeInterval)?
     private var seenProgram = false
+    private var waiters: [UUID: (ATEMState) -> Bool] = [:]
 
-    public init(host: String, mode: BrainConfig.ATEMMode) {
-        self.host = host; self.mode = mode
+    public init(host: String, mode: BrainConfig.ATEMMode, controlArmed: Bool = false) {
+        self.host = host; self.mode = mode; self.controlArmed = controlArmed
     }
 
     public func start(hub: BrainHub) {
         self.hub = hub
         switch mode {
-        case .off:
+        case .off, .sim:
+            // The simulator runs as SimSwitcherService; this adapter is only built for native/bridge.
             hub.publish(link: LinkStatus(id: .atem, status: .disabled, detail: "ATEM off"))
             hub.publish(atem: ATEMState(asOfMs: Self.nowMs()))
         case .bridge:
             hub.publish(link: LinkStatus(id: .atem, status: .offline, detail: "bridge not built"))
             hub.publish(atem: ATEMState(asOfMs: Self.nowMs()))
-        case .sim:
-            let s = SimSwitcherService(); sim = s; s.start(hub: hub)
         case .native:
             startNative(hub)
         }
     }
 
     public func stop() {
-        sim?.stop(); sim = nil
         client?.stop(); client = nil
         queue.async { [self] in publishTimer?.cancel(); publishTimer = nil }
     }
@@ -49,7 +55,7 @@ public final class ATEMSwitcherService: SwitcherService, @unchecked Sendable {
 
     private func startNative(_ hub: BrainHub) {
         hub.publish(link: LinkStatus(id: .atem, status: .connecting, detail: "ATEM connecting"))
-        hub.publish(atem: ATEMState(asOfMs: Self.nowMs()))
+        hub.publish(atem: ATEMState(asOfMs: Self.nowMs(), controlArmed: controlArmed))
         let c = ATEMClient(host: host, queue: queue)
         c.onLink = { [weak self] l in self?.handleLink(l) }
         c.onEvents = { [weak self] evs in self?.handle(evs) }
@@ -66,6 +72,106 @@ public final class ATEMSwitcherService: SwitcherService, @unchecked Sendable {
         t.resume()
     }
 
+    // MARK: Commands
+
+    public func setPreview(input: Int) async throws {
+        try await write("atem.setPreview", [.setPreview(source: input)], check: { _ in }, readBack: { $0.previewInput == input })
+    }
+
+    public func setProgram(input: Int, expectProgram: Int?) async throws {
+        try await write("atem.setProgram", [.setProgram(source: input)], check: { s in
+            try Self.expect(expectProgram, s.programInput, "program")
+        }, readBack: { $0.programInput == input })
+    }
+
+    public func cut(expectProgram: Int?, expectPreview: Int?) async throws {
+        var target: Int?
+        try await write("atem.cut", [.cut()], check: { s in
+            try Self.expect(expectProgram, s.programInput, "program")
+            try Self.expect(expectPreview, s.previewInput, "preview")
+            target = s.previewInput
+        }, readBack: { s in target == nil || s.programInput == target })
+    }
+
+    public func auto(expectProgram: Int?, expectPreview: Int?) async throws {
+        var before: Int?
+        try await write("atem.auto", [.auto()], check: { s in
+            try Self.expect(expectProgram, s.programInput, "program")
+            try Self.expect(expectPreview, s.previewInput, "preview")
+            guard s.inTransition != true else { throw ServiceError("A transition is already running", code: .staleState) }
+            before = s.programInput
+        }, readBack: { s in s.inTransition == true || s.programInput != before })
+    }
+
+    public func runMacro(index: Int) async throws {
+        // UNVERIFIED: a very short macro may finish before MRPr reports it running, so the ACK is the confirmation.
+        try await write("atem.macro", [.runMacro(index: index)], check: { s in
+            guard s.macros?.contains(where: { $0.index == index }) == true else { throw ServiceError("Macro \(index + 1) is empty") }
+        }, readBack: nil)
+    }
+
+    public func setStreaming(_ on: Bool, expectStreaming: Bool) async throws {
+        try await write("atem.stream", [.setStreaming(on)], check: { s in
+            try Self.expect(expectStreaming, s.streaming, "streaming")
+        }, readBack: { s in on ? s.streamState != "idle" : (s.streamState == "stopping" || !s.streaming) })
+    }
+
+    public func setRecording(_ on: Bool, expectRecording: Bool) async throws {
+        try await write("atem.record", [.setRecording(on)], check: { s in
+            try Self.expect(expectRecording, s.recording, "recording")
+        }, readBack: { s in on ? s.recording : (s.recordState == "stopping" || !s.recording) })
+    }
+
+    static func expect<T: Equatable>(_ expected: T?, _ actual: T?, _ what: String) throws {
+        guard let expected, expected != actual else { return }
+        throw ServiceError("Switcher \(what) changed; check and try again", code: .staleState)
+    }
+
+    /// Armed + linked + `check` (on the state queue), then send, await the ACK, then await `readBack` (if any).
+    private func write(_ what: String, _ commands: [ATEMCommand], check: @escaping (ATEMState) throws -> Void,
+                       readBack: ((ATEMState) -> Bool)?) async throws {
+        guard controlArmed else {
+            log.info("atem write refused op=\(what) code=not_armed")
+            throw ServiceError("Switcher control is disarmed (atem.controlArmed)", code: .notArmed)
+        }
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            queue.async { [self] in
+                guard linkUp, let client else {
+                    cont.resume(throwing: ServiceError("ATEM is offline")); return
+                }
+                do { try check(state) } catch { cont.resume(throwing: error); return }
+                // Resumes exactly once: ACK failure, read-back match, or read-back timeout.
+                var finished = false
+                let waiterId = UUID()
+                func finish(_ error: Error?) {
+                    guard !finished else { return }
+                    finished = true
+                    waiters[waiterId] = nil
+                    if let error {
+                        log.warn("atem write failed op=\(what) host=\(host) code=\(errorCode(error))")
+                        cont.resume(throwing: error)
+                    } else {
+                        cont.resume()
+                    }
+                }
+                client.send(commands) { [self] acked in
+                    guard acked else { return finish(ServiceError("ATEM did not acknowledge \(what)")) }
+                    guard let readBack else { return finish(nil) }
+                    if readBack(state) { return finish(nil) }
+                    waiters[waiterId] = { s in
+                        guard readBack(s) else { return false }
+                        finish(nil); return true
+                    }
+                    queue.asyncAfter(deadline: .now() + Self.readBackTimeout) {
+                        finish(ServiceError("ATEM did not confirm \(what)"))
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: State
+
     private func handleLink(_ l: ATEMClient.Link) {
         guard let hub else { return }
         switch l {
@@ -78,9 +184,10 @@ public final class ATEMSwitcherService: SwitcherService, @unchecked Sendable {
         case .lost:
             linkUp = false
             log.warn("atem link lost host=\(host)")
-            state = ATEMState(); inputs = [:]; streamBase = nil; recordBase = nil; seenProgram = false
+            state = ATEMState(); inputs = [:]; macros = [:]; runningMacro = nil
+            streamBase = nil; recordBase = nil; seenProgram = false
             hub.publish(link: LinkStatus(id: .atem, status: .offline, detail: "ATEM offline"))
-            hub.publish(atem: ATEMState(asOfMs: Self.nowMs()))
+            hub.publish(atem: ATEMState(asOfMs: Self.nowMs(), controlArmed: controlArmed))
         }
     }
 
@@ -111,16 +218,27 @@ public final class ATEMSwitcherService: SwitcherService, @unchecked Sendable {
                 if linkUp { hub.publish(link: LinkStatus(id: .atem, status: .connected, detail: name)) }
             case .streamStatus(let raw):
                 state.streaming = raw & ATEMEvent.streamingBit != 0
+                state.streamState = ATEMEvent.streamWord(raw)
                 if !state.streaming { streamBase = nil; state.streamDurationSec = nil }
             case .recordStatus(let raw):
                 state.recording = raw & ATEMEvent.recordingBit != 0
+                state.recordState = ATEMEvent.recordWord(raw)
                 if !state.recording { recordBase = nil; state.recordDurationSec = nil }
             case .streamDuration(let s): streamBase = (s, t)
             case .recordDuration(let s): recordBase = (s, t)
+            case .transition(let me, let on):
+                guard me == 0 else { continue }
+                state.inTransition = on
+            case .macro(let index, let used, let name):
+                macros[index] = used ? (name.isEmpty ? "Macro \(index + 1)" : name) : nil
+            case .macroRun(let running, let index):
+                runningMacro = running ? index : nil
             case .initComplete:
                 log.debug("atem init complete host=\(host)")
             }
         }
+        state.macros = macros.keys.sorted().map { ATEMMacroInfo(index: $0, name: macros[$0] ?? "", running: runningMacro == $0) }
+        for (id, w) in waiters where w(state) { waiters[id] = nil }
         publishState()
     }
 
@@ -131,6 +249,7 @@ public final class ATEMSwitcherService: SwitcherService, @unchecked Sendable {
         // Switcher pushes durations at its own cadence; extrapolate between updates.
         if s.streaming, let b = streamBase { s.streamDurationSec = b.sec + Int(t - b.at) }
         if s.recording, let b = recordBase { s.recordDurationSec = b.sec + Int(t - b.at) }
+        s.controlArmed = controlArmed
         s.asOfMs = Self.nowMs()
         hub.publish(atem: s)
     }
