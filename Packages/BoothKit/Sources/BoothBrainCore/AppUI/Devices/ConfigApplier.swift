@@ -1,0 +1,78 @@
+// Apply for the Devices tab and the Settings window: save + restart through BrainRuntime, with the talkback rule.
+// Apply never closes an open talkback without the operator confirming it first.
+import Foundation
+import Observation
+
+@MainActor @Observable
+public final class ConfigApplier {
+    public enum Phase: Equatable { case idle, applying, applied, failed(String) }
+
+    public var phase: Phase = .idle
+    /// Set when the Brain refused because talkback is open; the view shows the confirm dialog.
+    public var confirmTalkback = false
+    private var pending: BrainConfig?
+
+    public init() {}
+
+    /// The config to edit: the running Brain's, else the file the Brain loads.
+    public static func editableConfig() -> BrainConfig {
+        let rt = BrainRuntime.shared
+        return rt.isRunning ? rt.config : BrainConfig.load(from: rt.configURL)
+    }
+
+    public func apply(_ config: BrainConfig, confirmed: Bool = false) {
+        guard phase != .applying else { return }
+        phase = .applying
+        Task {
+            do {
+                switch try await BrainRuntime.shared.apply(config: config, confirmCloseTalkback: confirmed, by: "Host") {
+                case .applied:
+                    phase = .applied
+                case .refusedTalkbackOpen:
+                    pending = config
+                    confirmTalkback = true
+                    phase = .idle
+                }
+            } catch {
+                Log("Devices").warn("apply failed error=\(errorCode(error))")
+                phase = .failed(BrainRuntime.shared.lastError ?? errorCode(error))
+            }
+        }
+    }
+
+    public func confirmAndApply() {
+        guard let p = pending else { return }
+        pending = nil
+        apply(p, confirmed: true)
+    }
+
+    public func cancelConfirm() { pending = nil }
+}
+
+extension BrainConfig {
+    /// Effective Off/Sim/Live for a device id.
+    func mode(_ id: String) -> DeviceMode { deviceModes[id] ?? .off }
+
+    /// Writes the per-device mode key and keeps the legacy `sim` flag in step (atem's flag overrides its mode).
+    mutating func setMode(_ id: String, _ m: DeviceMode) {
+        let isSim = m == .sim
+        switch id {
+        case "mixer": mixer.mode = m; sim.mixer = isSim
+        case "propresenter": propresenter.mode = m; sim.propresenter = isSim
+        case "pco": pco.mode = m; sim.pco = isSim
+        case "lighting": lighting.mode = m; sim.lighting = isSim
+        case "atem":
+            sim.atem = isSim
+            switch m {
+            case .sim: atem.mode = .sim
+            case .off: atem.mode = .off
+            case .live: if atem.mode != .bridge { atem.mode = .native }
+            }
+        case "audio":
+            sim.audio = isSim
+            audio.mode = m == .sim ? .sim : (m == .off ? .off : .device)
+        default:
+            Log("Devices").warn("set mode ignored device=\(id)")
+        }
+    }
+}
