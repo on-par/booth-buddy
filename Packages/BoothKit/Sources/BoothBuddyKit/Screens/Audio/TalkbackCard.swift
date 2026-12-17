@@ -37,6 +37,7 @@ struct TalkbackCard: View {
     var body: some View {
         VStack(spacing: Theme.Space.s) {
             card
+            if model.otherOnAir && model.can("ptt.kill") { endTalkbackRow }
             HStack(spacing: Theme.Space.xs) {
                 ForEach(targets) { t in
                     Button { model.selectTarget(t.id) } label: {
@@ -79,6 +80,28 @@ struct TalkbackCard: View {
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
             .stroke(onAir ? Theme.Palette.accentLine : Theme.Palette.hairline, lineWidth: 1))
         .animation(.easeInOut(duration: 0.2), value: onAir)
+    }
+
+    /// Someone else holds talkback. Ending it only ever closes, so no confirm.
+    private var endTalkbackRow: some View {
+        let who = model.ptt.holderName ?? "Someone"
+        return HStack(spacing: Theme.Space.xs) {
+            StatusDot(model.ptt.state == .open ? Theme.Palette.live : Theme.Palette.warning)
+            Text(model.ptt.state == .open ? "\(who) is on air" : "\(who) is opening talkback").font(Theme.Font.callout).foregroundStyle(Theme.Palette.text).lineLimit(1)
+            Spacer(minLength: Theme.Space.xs)
+            Button { model.killTalkback() } label: {
+                Label("End talkback", systemImage: "mic.slash.fill")
+                    .font(Theme.Font.callout.weight(.semibold))
+                    .foregroundStyle(Theme.Palette.text)
+                    .padding(.horizontal, Theme.Space.s)
+                    .frame(minHeight: Theme.Size.minTouch)
+                    .background(Theme.Palette.surface2, in: Capsule())
+                    .overlay(Capsule().stroke(Theme.Palette.hairlineStrong, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("End talkback for \(who)")
+        }
+        .padding(.horizontal, Theme.Space.xxs)
     }
 
     private var talkingLine: String {
