@@ -1,0 +1,22 @@
+# macOS
+.DS_Store
+
+# Xcode
+xcuserdata/
+DerivedData/
+*.xcuserstate
+*.xcscmblueprint
+
+# Swift Package Manager
+.build/
+.swiftpm/
+
+# Secrets and local config (never commit)
+.env
+.env.*
+*.p12
+*.mobileprovision
+*.key
+*.pem
+Secrets.swift
+Config.local.*
