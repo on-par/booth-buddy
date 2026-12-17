@@ -41,7 +41,9 @@ struct NowPlayingCard: View {
                 Text(subtitle(item))
                     .font(Theme.Font.callout).foregroundStyle(Theme.Palette.text2).lineLimit(1)
                 countdown(item)
-                if let name = model.snapshot.pco.controllerName, !name.isEmpty {
+                if model.snapshot.pco.controllerIsMe == true {
+                    Text("You control PCO Live").font(Theme.Font.footnote).foregroundStyle(Theme.Palette.text3)
+                } else if let name = model.snapshot.pco.controllerName, !name.isEmpty {
                     Text("Controlled by \(name)").font(Theme.Font.footnote).foregroundStyle(Theme.Palette.text3)
                 }
             } else {
