@@ -2,9 +2,12 @@
 
 ## atem-connection (Sofie Automation / NRK)
 
-The ATEM client in `Packages/BoothKit/Sources/BoothBrainCore/ATEM/` (`ATEMPacket.swift`, `ATEMClient.swift`)
-is a Swift port, written from reading the upstream source, of the packet framing, hello handshake, ACK logic
-and a subset of the read-only command parsers of:
+The ATEM client in `Packages/BoothKit/Sources/BoothBrainCore/ATEM/` (`ATEMPacket.swift`, `ATEMClient.swift`,
+and the state handling in `ATEMSwitcherService.swift`) is a Swift port, written from reading the upstream source,
+of the packet framing, hello handshake, ACK and reliable-send logic (packet ids, ACK tracking, retransmit,
+in-order receive buffer), a subset of the command parsers (program/preview, inputs, product, transition position,
+macro properties and run status, streaming/recording status and duration) and the write commands for preview,
+program, cut, auto, macro run, streaming and recording of:
 
 - https://github.com/Sofie-Automation/sofie-atem-connection
 
