@@ -1,4 +1,5 @@
 // Thin macOS shell. All logic lives in Packages/BoothKit (BoothBrainCore).
+// Host role (default) starts the local BrainRuntime; Remote role (-bbRole remote) never does (one Host per booth).
 import SwiftUI
 import BoothBrainCore
 
@@ -8,7 +9,7 @@ struct BoothBrainApp: App {
 
     var body: some Scene {
         WindowGroup("Booth Brain") {
-            BrainStatusView()
+            ConsoleRootView(launch: BrainAppDelegate.launch)
                 .preferredColorScheme(.dark)
         }
         Settings {
@@ -18,7 +19,10 @@ struct BoothBrainApp: App {
 }
 
 final class BrainAppDelegate: NSObject, NSApplicationDelegate {
+    static let launch = ConsoleLaunch.current()
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        guard Self.launch.role == .host else { return }
         Task {
             do { try await BrainRuntime.shared.start() } catch {
                 Log("BoothBrainApp").error("brain start failed error=\(errorCode(error))")
@@ -27,6 +31,7 @@ final class BrainAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard Self.launch.role == .host else { return .terminateNow }
         // Mute talkback on the console before quitting.
         Task {
             await BrainRuntime.shared.shutdown()

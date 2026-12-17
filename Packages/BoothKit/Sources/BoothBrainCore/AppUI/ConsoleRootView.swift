@@ -1,0 +1,129 @@
+// Single-window Booth Brain console. Host role: in-process LoopbackLink to the local BrainRuntime.
+// Remote role: RemoteLink to another Host; this app then never constructs mixer/talkback/audio services (I6).
+// Launch args (also UserDefaults): -bbRole host|remote, -bbHost <host>, -bbPort <n>, -bbCode <6 digits>, -bbTab <tab>.
+import SwiftUI
+import BoothDesign
+
+public enum ConsoleRole: String, Sendable { case host, remote }
+
+public enum ConsoleTab: String, CaseIterable, Identifiable, Sendable {
+    case overview, service, slides, audio, switcher, lights, comms, devices
+    public var id: String { rawValue }
+    public var title: String { rawValue.capitalized }
+    public var systemImage: String {
+        switch self {
+        case .overview: return "square.grid.2x2"
+        case .service: return "list.bullet.rectangle"
+        case .slides: return "rectangle.on.rectangle"
+        case .audio: return "slider.vertical.3"
+        case .switcher: return "video"
+        case .lights: return "lightbulb"
+        case .comms: return "bubble.left.and.bubble.right"
+        case .devices: return "cable.connector"
+        }
+    }
+}
+
+public struct ConsoleLaunch: Sendable {
+    public var role: ConsoleRole
+    public var host: String?
+    public var port: UInt16
+    public var code: String?
+    public var tab: ConsoleTab
+
+    /// Reads launch args / UserDefaults; falls back to config.role.
+    public static func current(defaults: UserDefaults = .standard) -> ConsoleLaunch {
+        let role = ConsoleRole(rawValue: defaults.string(forKey: "bbRole")?.lowercased() ?? "")
+            ?? ConsoleRole(rawValue: BrainConfig.load().role.lowercased()) ?? .host
+        let port = UInt16(defaults.integer(forKey: "bbPort"))
+        return ConsoleLaunch(role: role, host: defaults.string(forKey: "bbHost"), port: port == 0 ? 7777 : port,
+                             code: defaults.string(forKey: "bbCode"),
+                             tab: ConsoleTab(rawValue: defaults.string(forKey: "bbTab")?.lowercased() ?? "") ?? .overview)
+    }
+
+    /// Stable per-Mac client id for Remote Console hellos.
+    public static func remoteHello(code: String, defaults: UserDefaults = .standard) -> Hello {
+        var id = defaults.string(forKey: "bbClientId") ?? ""
+        if id.isEmpty { id = "console-" + UUID().uuidString; defaults.set(id, forKey: "bbClientId") }
+        let name = Host.current().localizedName ?? "Remote Console"
+        return Hello(clientId: id, name: name, role: "console", code: code)
+    }
+}
+
+public struct ConsoleRootView: View {
+    private let launch: ConsoleLaunch
+    @State private var store: ConsoleStore?
+    @State private var tab: ConsoleTab
+
+    public init(launch: ConsoleLaunch = .current()) {
+        self.launch = launch
+        _tab = State(initialValue: launch.tab)
+    }
+
+    public var body: some View {
+        Group {
+            if let store {
+                shell(store)
+            } else {
+                RemoteChooserView(initialHost: launch.host, port: launch.port, code: launch.code) { link in
+                    let s = ConsoleStore(link: link)
+                    store = s
+                    s.start()
+                }
+            }
+        }
+        .frame(minWidth: 980, minHeight: 640)
+        .boothCanvas()
+        .preferredColorScheme(.dark)
+        .onAppear(perform: bootstrap)
+    }
+
+    private func bootstrap() {
+        guard store == nil else { return }
+        switch launch.role {
+        case .host:
+            let s = ConsoleStore(link: LoopbackLink())
+            store = s
+            s.start()
+        case .remote:
+            if let host = launch.host, let code = launch.code {
+                let s = ConsoleStore(link: RemoteLink(host: host, port: launch.port, hello: ConsoleLaunch.remoteHello(code: code)))
+                store = s
+                s.start()
+            }
+        }
+    }
+
+    private func shell(_ store: ConsoleStore) -> some View {
+        NavigationSplitView {
+            List(ConsoleTab.allCases, selection: Binding(get: { tab }, set: { if let t = $0 { tab = t } })) { t in
+                Label(t.title, systemImage: t.systemImage).tag(t)
+            }
+            .navigationSplitViewColumnWidth(min: 160, ideal: 180)
+        } detail: {
+            VStack(spacing: 0) {
+                StatusBar(store: store)
+                Divider()
+                panel(tab, store)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .opacity(store.isConnected ? 1 : 0.45)
+                    .disabled(!store.isConnected)
+            }
+            .overlay(alignment: .topTrailing) { AlertsOverlay(store: store) }
+        }
+    }
+
+    @ViewBuilder
+    private func panel(_ tab: ConsoleTab, _ store: ConsoleStore) -> some View {
+        switch tab {
+        case .overview: OverviewPanel(store: store)
+        case .service: ServicePanel(store: store)
+        case .slides: SlidesPanel(store: store)
+        case .audio: MixerPanel(store: store)
+        case .switcher: SwitcherPanel(store: store)
+        case .lights: LightsPanel(store: store)
+        case .comms: CommsPanel(store: store)
+        case .devices: DevicesPanel(store: store)
+        }
+    }
+}

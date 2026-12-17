@@ -26,17 +26,6 @@ public enum PTTUIState: Equatable, Sendable {
     case denied(PTTDenyReason)
 }
 
-public struct DiscoveredBrain: Equatable, Sendable, Identifiable, Hashable {
-    public var id: String { name + "|" + (host ?? "") + ":\(port ?? 0)" }
-    public var name: String
-    /// Bonjour service name (when discovered) or nil for a manual host.
-    public var serviceName: String?
-    public var host: String?
-    public var port: UInt16?
-    public init(name: String, serviceName: String? = nil, host: String? = nil, port: UInt16? = nil) {
-        self.name = name; self.serviceName = serviceName; self.host = host; self.port = port
-    }
-}
 
 public enum MicPermission: Equatable, Sendable { case undetermined, granted, denied }
 

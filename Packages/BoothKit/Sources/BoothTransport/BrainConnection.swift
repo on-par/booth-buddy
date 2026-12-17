@@ -1,10 +1,10 @@
 // BoothTransport.WSClient with hello, ping every 2 s, clock offset, reconnect backoff 0.5 s -> 5 s.
 // All methods and the event callback are used on the main queue. A new WSClient is created per attempt.
+// Shared by the phone (BoothBuddyKit) and the Mac Remote Console (BoothBrainCore).
 import Foundation
 import Network
 import BoothProtocol
 import BoothSupport
-import BoothTransport
 
 public final class BrainConnection {
     public enum Event {
