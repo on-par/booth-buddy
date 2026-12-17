@@ -1,41 +1,36 @@
-// Brain settings. Edits a copy of config.json; changes apply after a restart (no live reconfigure).
+// Brain settings that are not per device (name, ports, talkback, listen-in mixes). Devices, audio devices and
+// Planning Center live in the Devices tab. Edits a copy; Apply saves and restarts the Brain (same rule as Devices).
 import SwiftUI
-import AppKit
 import BoothDesign
 
 public struct SettingsView: View {
-    @State private var cfg = BrainConfig.load(from: BrainConfig.defaultPath)
-    @State private var devices: [AudioDeviceInfo] = AudioDevices.all()
-    @State private var pcoAppId = ""
-    @State private var pcoSecret = ""
-    @State private var message: String?
-    @State private var messageIsError = false
+    @State private var base = BrainConfig()
+    @State private var cfg = BrainConfig()
+    @State private var loaded = false
+    @State private var applier = ConfigApplier()
+    private let isHost = ConsoleLaunch.current().role == .host
 
     public init() {}
 
     public var body: some View {
+        Group {
+            if isHost { form } else {
+                Text("This Mac is a Remote Console. Settings are edited on the Host Mac.")
+                    .padding(Theme.Space.m)
+            }
+        }
+        .frame(width: 560, height: isHost ? 620 : 120)
+        .preferredColorScheme(.dark)
+    }
+
+    private var form: some View {
         Form {
+            Text("Devices, audio devices and Planning Center are set in the Devices tab of the main window.")
+                .font(.callout).foregroundStyle(Theme.Palette.text2)
             Section("General") {
                 TextField("Brain name", text: $cfg.brainName)
                 portField("Port", value: $cfg.port)
                 portField("HTTP port (loopback)", value: $cfg.httpPort)
-            }
-            Section("Simulators (on = no real hardware touched)") {
-                Toggle("Mixer", isOn: $cfg.sim.mixer)
-                Toggle("ProPresenter", isOn: $cfg.sim.propresenter)
-                Toggle("Planning Center", isOn: $cfg.sim.pco)
-                Toggle("ATEM", isOn: $cfg.sim.atem)
-                Toggle("Lighting", isOn: $cfg.sim.lighting)
-                Toggle("Audio", isOn: $cfg.sim.audio)
-            }
-            Section("Hosts") {
-                TextField("Mixer host", text: $cfg.mixer.host)
-                portField("Mixer port", value: $cfg.mixer.port)
-                TextField("ProPresenter host", text: $cfg.propresenter.host)
-                portField("ProPresenter port", value: $cfg.propresenter.port)
-                TextField("ATEM host", text: $cfg.atem.host)
-                TextField("Lighting host", text: $cfg.lighting.host)
-                portField("Lighting port", value: $cfg.lighting.port)
             }
             Section("Talkback") {
                 Toggle("Enabled", isOn: $cfg.talkback.enabled)
@@ -44,11 +39,8 @@ public struct SettingsView: View {
                 Toggle("Armed (real console)", isOn: $cfg.talkback.armed)
                 Text("Only arm after testing routing on site with nobody wearing in-ears.")
                     .font(.callout).foregroundStyle(Theme.Palette.warning)
-                devicePicker("Output device", selection: $cfg.talkback.outputDeviceUID, output: true)
-                Stepper("Output channel: \(cfg.talkback.outputChannel)", value: $cfg.talkback.outputChannel, in: 1...64)
             }
-            Section("Listen-in") {
-                devicePicker("Input device", selection: $cfg.listen.inputDeviceUID, output: false)
+            Section("Listen-in mixes (input channels)") {
                 ForEach($cfg.listen.mixes, id: \.id) { $mix in
                     HStack {
                         Text(mix.name)
@@ -58,56 +50,43 @@ public struct SettingsView: View {
                     }
                 }
             }
-            Section("Planning Center (saved securely, never shown)") {
-                TextField("App ID", text: $pcoAppId)
-                SecureField("Secret", text: $pcoSecret)
-            }
             Section {
                 HStack {
-                    Button("Save") { save() }.keyboardShortcut(.defaultAction)
-                    if let message {
-                        Text(message).font(.callout)
-                            .foregroundStyle(messageIsError ? Theme.Palette.warning : Theme.Palette.ready)
-                    }
+                    Button("Apply") { applier.apply(cfg) }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(cfg == base || applier.phase == .applying)
+                    Button("Revert") { cfg = base }.disabled(cfg == base || applier.phase == .applying)
+                    status
                 }
             }
         }
         .formStyle(.grouped)
-        .frame(width: 560, height: 680)
-        .preferredColorScheme(.dark)
+        .onAppear { if !loaded { reload() } }
+        .onChange(of: applier.phase) { _, phase in if phase == .applied { reload() } }
+        .alert("Talkback is open. Close it and apply?", isPresented: $applier.confirmTalkback) {
+            Button("Close talkback and apply", role: .destructive) { applier.confirmAndApply() }
+            Button("Cancel", role: .cancel) { applier.cancelConfirm() }
+        }
+    }
+
+    @ViewBuilder private var status: some View {
+        switch applier.phase {
+        case .applying: ProgressView().controlSize(.small); Text("Restarting Booth Brain…").font(.callout)
+        case .applied: Text("Applied.").font(.callout).foregroundStyle(Theme.Palette.ready)
+        case .failed(let m): Text("Apply failed: \(m)").font(.callout).foregroundStyle(Theme.Palette.warning)
+        case .idle: if let e = BrainRuntime.shared.lastError {
+            Text("Brain not running: \(e)").font(.callout).foregroundStyle(Theme.Palette.warning)
+        }
+        }
+    }
+
+    private func reload() {
+        base = ConfigApplier.editableConfig()
+        cfg = base
+        loaded = true
     }
 
     private func portField(_ title: String, value: Binding<Int>) -> some View {
         TextField(title, value: value, format: .number.grouping(.never))
-    }
-
-    private func devicePicker(_ title: String, selection: Binding<String?>, output: Bool) -> some View {
-        let options = devices.filter { output ? $0.outputChannels > 0 : $0.inputChannels > 0 }
-        return Picker(title, selection: selection) {
-            Text("System default").tag(String?.none)
-            ForEach(options) { d in
-                Text("\(d.name) (\(output ? d.outputChannels : d.inputChannels) ch)").tag(Optional(d.uid))
-            }
-            // Keep a configured-but-absent device selectable so it is not silently dropped.
-            if let uid = selection.wrappedValue, !options.contains(where: { $0.uid == uid }) {
-                Text("Missing device").tag(Optional(uid))
-            }
-        }
-    }
-
-    private func save() {
-        cfg.save(to: BrainConfig.defaultPath)
-        var failed = false
-        if !pcoAppId.isEmpty || !pcoSecret.isEmpty {
-            if pcoAppId.isEmpty || pcoSecret.isEmpty || !SecretStore().save(appId: pcoAppId, secret: pcoSecret) {
-                Log("SettingsView").warn("pco secret save failed or incomplete")
-                failed = true
-            } else {
-                pcoAppId = ""; pcoSecret = ""
-            }
-        }
-        messageIsError = failed
-        message = failed ? "Config saved, but the Planning Center credentials were not stored."
-                         : "Saved. Quit and reopen Booth Brain to apply."
     }
 }
