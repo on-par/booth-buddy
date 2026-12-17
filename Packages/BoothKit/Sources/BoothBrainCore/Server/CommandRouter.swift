@@ -33,7 +33,7 @@ public struct CommandPolicy: Sendable {
 
     /// "/ch/32" -> (.ch, 32), "/auxin/07" -> (.auxin, 7).
     public static func parseStrip(_ prefix: String) -> (StripKind, Int)? {
-        let parts = prefix.split(separator: "/").map(String.init)
+        let parts = prefix.lowercased().split(separator: "/").map(String.init)
         guard parts.count == 2, let kind = StripKind(rawValue: parts[0]), let n = Int(parts[1]) else { return nil }
         return (kind, n)
     }
@@ -41,6 +41,13 @@ public struct CommandPolicy: Sendable {
     /// Unknown roles act as producer.
     public func groups(forRole role: String) -> [String] {
         permissions[role.lowercased()] ?? permissions["producer"] ?? Self.producerDefault
+    }
+
+    /// Within maxCommandAgeMs of the Brain clock either way. Never subtracts the client value, so an
+    /// extreme atMs (e.g. Int64.min) is refused instead of trapping on overflow.
+    public static func isFresh(_ atMs: Int64?, now: Int64 = nowMs()) -> Bool {
+        guard let at = atMs else { return false }
+        return at >= now - maxCommandAgeMs && at <= now + maxCommandAgeMs
     }
 
     public func isTalkbackStrip(_ kind: StripKind, _ index: Int) -> Bool {
@@ -105,7 +112,7 @@ public final class CommandRouter: @unchecked Sendable {
             return refuse(id, peer, env.message, .confirmRequired, "Confirm required")
         }
         if spec.guarded || spec.atMs != nil {
-            guard let at = spec.atMs, abs(nowMs() - at) <= CommandPolicy.maxCommandAgeMs else {
+            guard CommandPolicy.isFresh(spec.atMs) else {
                 return refuse(id, peer, env.message, .staleCommand, "Command too old; not sent")
             }
         }
@@ -115,8 +122,14 @@ public final class CommandRouter: @unchecked Sendable {
         }
         guard let op = spec.op else { return }
         let label = env.message.type
+        let message = env.message
         let run: () async -> Void = { [weak self] in
             guard let self else { return }
+            // Re-check freshness when the lane reaches it: a command queued behind slow writes must not run late (C3).
+            if (spec.guarded || spec.atMs != nil) && !CommandPolicy.isFresh(spec.atMs) {
+                self.forget(spec: spec, id: id, peer: peer)
+                return self.refuse(id, peer, message, .staleCommand, "Command too old; not sent")
+            }
             do {
                 try await op()
                 self.ack(id, peer, ok: true)
@@ -168,6 +181,10 @@ public final class CommandRouter: @unchecked Sendable {
             if c.touch == true && c.kind != .main {
                 // Fader drag: latest wins per strip, never queued behind itself.
                 guard permitted(spec, peer, m, id) else { return nil }
+                if c.atMs != nil && !CommandPolicy.isFresh(c.atMs) {
+                    refuse(id, peer, m, .staleCommand, "Command too old; not sent")
+                    return nil
+                }
                 coalesceTouch(c, id: id, peer: peer)
                 return nil
             }
@@ -222,34 +239,34 @@ public final class CommandRouter: @unchecked Sendable {
 
         // Switcher. Every write is not_armed unless atem.controlArmed (the simulator is always armed).
         case .atemSetPreview(let c):
-            spec.group = "atem.preview"
+            spec.group = "atem.preview"; spec.device = "atem"
             spec.dedupeKey = "atem.preview.\(c.input)"
             spec.op = { try await s.switcher.setPreview(input: c.input) }
         case .atemSetProgram(let c):
-            spec.group = "atem.cut"; spec.needsConfirm = true; spec.confirmed = c.confirmed; spec.guarded = true
+            spec.group = "atem.cut"; spec.needsConfirm = true; spec.confirmed = c.confirmed; spec.guarded = true; spec.device = "atem"
             spec.atMs = c.atMs; spec.dedupeKey = "atem.program.\(c.input)"
             spec.flight = (.atem, "Program set to input \(c.input)")
             spec.op = { try await s.switcher.setProgram(input: c.input, expectProgram: c.expectProgram) }
         case .atemCut(let c), .atemAuto(let c):
             let isCut: Bool = { if case .atemCut = m { return true }; return false }()
-            spec.group = "atem.cut"; spec.needsConfirm = true; spec.confirmed = c.confirmed; spec.guarded = true
+            spec.group = "atem.cut"; spec.needsConfirm = true; spec.confirmed = c.confirmed; spec.guarded = true; spec.device = "atem"
             spec.atMs = c.atMs; spec.dedupeKey = isCut ? "atem.cut" : "atem.auto"
             spec.flight = (.atem, isCut ? "Cut" : "Auto transition")
             spec.op = isCut
                 ? { try await s.switcher.cut(expectProgram: c.expectProgram, expectPreview: c.expectPreview) }
                 : { try await s.switcher.auto(expectProgram: c.expectProgram, expectPreview: c.expectPreview) }
         case .atemMacro(let c):
-            spec.group = "atem.macro"; spec.needsConfirm = true; spec.confirmed = c.confirmed; spec.guarded = true
+            spec.group = "atem.macro"; spec.needsConfirm = true; spec.confirmed = c.confirmed; spec.guarded = true; spec.device = "atem"
             spec.atMs = c.atMs; spec.dedupeKey = "atem.macro.\(c.index)"
             spec.flight = (.atem, "Macro \(c.index + 1) run")
             spec.op = { try await s.switcher.runMacro(index: c.index) }
         case .atemStream(let c):
-            spec.group = "atem.stream"; spec.needsConfirm = true; spec.confirmed = c.confirmed; spec.guarded = true
+            spec.group = "atem.stream"; spec.needsConfirm = true; spec.confirmed = c.confirmed; spec.guarded = true; spec.device = "atem"
             spec.atMs = c.atMs; spec.dedupeKey = "atem.stream.\(c.on)"
             spec.flight = (.atem, c.on ? "Stream start" : "Stream stop")
             spec.op = { try await s.switcher.setStreaming(c.on, expectStreaming: c.expectStreaming) }
         case .atemRecord(let c):
-            spec.group = "atem.stream"; spec.needsConfirm = true; spec.confirmed = c.confirmed; spec.guarded = true
+            spec.group = "atem.stream"; spec.needsConfirm = true; spec.confirmed = c.confirmed; spec.guarded = true; spec.device = "atem"
             spec.atMs = c.atMs; spec.dedupeKey = "atem.record.\(c.on)"
             spec.flight = (.atem, c.on ? "Record start" : "Record stop")
             spec.op = { try await s.switcher.setRecording(c.on, expectRecording: c.expectRecording) }
@@ -301,10 +318,12 @@ public final class CommandRouter: @unchecked Sendable {
             ack(id, peer, ok: true)
             return nil
         case .flightList:
+            guard permitted(Spec(group: "flight"), peer, m, id) else { return nil }
             reply(.flightList(FlightList(entries: s.flight.today())), to: peer)
             ack(id, peer, ok: true)
             return nil
         case .flightExport:
+            guard permitted(Spec(group: "flight"), peer, m, id) else { return nil }
             let day = CommandRouter.dayFormatter.string(from: Date())
             reply(.flightExportData(FlightExportData(format: "csv", filename: "flight-\(day).csv", text: s.flight.exportCSV())), to: peer)
             ack(id, peer, ok: true)

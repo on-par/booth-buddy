@@ -94,6 +94,9 @@ extension Smoke {
         try expectCode(await c.command(.atemCut(ATEMTransition(confirmed: true))), .staleCommand, "cut without atMs")
         try expectCode(await c.command(.atemMacro(ATEMMacro(index: 0, confirmed: true, atMs: c.brainNowMs() + 10_000))),
                        .staleCommand, "future macro")
+        // Extreme atMs must be refused, not crash the Brain on overflow.
+        try expectCode(await c.command(.atemCut(ATEMTransition(confirmed: true, atMs: Int64.min))), .staleCommand, "atMs Int64.min")
+        try expectCode(await c.command(.atemCut(ATEMTransition(confirmed: true, atMs: Int64.max))), .staleCommand, "atMs Int64.max")
         let base = w.snapshot.pco.currentIndex
         try expectCode(await c.command(.pcoAdvance(PCOAdvance(direction: .next, atMs: old))), .staleCommand, "old pco.advance")
         await sleepMs(300)
@@ -112,7 +115,7 @@ extension Smoke {
         c.send(.pcoAdvance(PCOAdvance(direction: .previous)))
         try require(acks.count == 2 && acks.contains { $0.code == AckCode.deduped.rawValue && $0.ok }, "retry not deduped: \(acks.map { $0.code ?? "ok" })")
         try require(moved == (base ?? 0) + 1, "retry advanced twice: \(base ?? -1) -> \(moved ?? -1)")
-        return "stale x4 refused, plan unchanged, retry deduped (one advance)"
+        return "stale x6 refused (incl. Int64.min/max atMs), plan unchanged, retry deduped (one advance)"
     }
 
     // MARK: ptt-kill
