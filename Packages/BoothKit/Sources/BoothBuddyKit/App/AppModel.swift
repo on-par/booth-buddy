@@ -150,6 +150,20 @@ public final class AppModel {
         setUpAudio()
         setUpConnection()
 
+        let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+        RunLoop.main.add(t, forMode: .common)
+        tickTimer = t
+
+        #if targetEnvironment(simulator)
+        // Simulator test hook: `-bbHost 127.0.0.1` connects straight to a Brain on this Mac, skipping Bonjour.
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "-bbHost"), args.indices.contains(i + 1) {
+            log.info("launch argument host override")
+            connectManual(host: args[i + 1], port: WSParameters.defaultPort)
+            return
+        }
+        #endif
+
         let b = BrainBrowser()
         b.onChange = { [weak self] list in
             guard let self else { return }
@@ -159,9 +173,6 @@ public final class AppModel {
         browser = b
         b.start()
 
-        let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
-        RunLoop.main.add(t, forMode: .common)
-        tickTimer = t
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.autoConnectFallback() }
     }

@@ -107,7 +107,7 @@ public struct MeterBar: View {
                 let lit = Double(i) < level * Double(segments)
                 RoundedRectangle(cornerRadius: 1.5)
                     .fill(lit ? color(for: i) : Theme.Palette.surface3)
-                    .frame(width: 5, height: 16)
+                    .frame(minWidth: 2, idealWidth: 5, maxWidth: 6, minHeight: 16, maxHeight: 16)
             }
         }
         .accessibilityLabel("Level \(Int(level * 100)) percent")

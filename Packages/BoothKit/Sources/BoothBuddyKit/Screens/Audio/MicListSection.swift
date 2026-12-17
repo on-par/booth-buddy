@@ -43,6 +43,8 @@ struct MicListSection: View {
                 Text(ch.name).font(Theme.Font.headline).foregroundStyle(Theme.Palette.text).lineLimit(1)
                 Text(subtitle(ch)).font(Theme.Font.footnote).foregroundStyle(Theme.Palette.text3).lineLimit(1)
             }
+            .frame(minWidth: 96, alignment: .leading)
+            .layoutPriority(1)
             Spacer(minLength: Theme.Space.xxs)
             MeterBar(level: ch.muted ? 0 : model.level(for: ch.id), segments: 16)
             muteButton(ch)

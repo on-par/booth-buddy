@@ -64,8 +64,11 @@ public final class PTTController {
     public func release() {
         onMain { [self] in
             guard holding, let id = pressId else { return }
+            // Assume the Brain is still open if it last confirmed open; a closing/idle state clears this.
+            let wasOpen = confirmedOpen
             endLocal(sendEnd: true, ui: .closing)
             releasedPressId = id
+            brainStillOpenForRelease = wasOpen
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
                 guard let self, self.releasedPressId == id, self.brainStillOpenForRelease else { return }
                 self.log.warn("brain still open 1.5s after release")
