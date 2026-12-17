@@ -1,5 +1,13 @@
 // ProPresenter REST client (plain http via raw httpRequest). Polls every 500 ms, publishes PPState on change.
+// ProPresenter 7 Network API paths used here:
+//   GET    /v1/status/slide, /v1/presentation/slide_index, /v1/presentation/active
+//   GET    /v1/trigger/next, /v1/trigger/previous
+//   GET/PUT/DELETE /v1/stage/message
+//   GET    /v1/presentation/active/{index}/trigger   UNVERIFIED against a live ProPresenter
+//   GET    /v1/timers, /v1/timers/current             UNVERIFIED against a live ProPresenter
+//   GET    /v1/timer/{id}/{start|stop|reset}          UNVERIFIED against a live ProPresenter
 import Foundation
+import BoothProtocol
 
 public final class ProPresenterService: PresentationService, @unchecked Sendable {
     private let host: String
@@ -17,6 +25,11 @@ public final class ProPresenterService: PresentationService, @unchecked Sendable
     private var lastLinkDetail: String?
     private var presentationUUID: String?
     private var slideCount: Int?
+    private var slides: [PPSlide]?
+    private var timers: [PPTimerState]?
+    /// Timer uuid -> true when it counts down (only countdown timers get remainingSec).
+    private var timerCountdown: [String: Bool] = [:]
+    private var timersFailing = false
     private var lastLoggedKey: String?
     /// Stage message sent through Booth Buddy, with its sender.
     private var ownMessage: (text: String, from: String)?
@@ -65,6 +78,60 @@ public final class ProPresenterService: PresentationService, @unchecked Sendable
         await poll()
     }
 
+    public func trigger(index: Int, presentationUUID: String?) async throws {
+        // Re-read the active presentation so the expect check runs against what ProPresenter shows now.
+        let data: Data
+        do { data = try await get("/v1/presentation/active") } catch {
+            log.warn("jump refused index=\(index) reason=active-fetch-failed")
+            throw ServiceError("ProPresenter unreachable")
+        }
+        guard let active = Self.activePresentation(data), !active.uuid.isEmpty else {
+            throw ServiceError("No active presentation")
+        }
+        if let expect = presentationUUID, expect != active.uuid {
+            log.info("jump refused index=\(index) reason=stale_state")
+            throw ServiceError("Presentation changed", code: .staleState)
+        }
+        guard index >= 0 && index < active.slides.count else {
+            throw ServiceError("Slide \(index + 1) is out of range (\(active.slides.count) slides)")
+        }
+        _ = try await send("GET", "/v1/presentation/active/\(index)/trigger", nil)
+        for _ in 0..<6 {
+            await poll()
+            lock.lock(); let s = state; lock.unlock()
+            if s.slideIndex == index && s.presentationUUID == active.uuid { return }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        log.warn("jump read-back mismatch index=\(index)")
+        throw ServiceError("ProPresenter did not move to slide \(index + 1)")
+    }
+
+    public func timer(id: String, op: TimerOp) async throws {
+        lock.lock(); var known = timers?.first { $0.id == id }; lock.unlock()
+        if known == nil {
+            await poll()
+            lock.lock(); known = timers?.first { $0.id == id }; lock.unlock()
+        }
+        guard let t = known, let safe = t.id.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(.init(charactersIn: "-_."))) else {
+            throw ServiceError("Unknown timer")
+        }
+        _ = try await send("GET", "/v1/timer/\(safe)/\(op.rawValue)", nil)
+        for _ in 0..<6 {
+            await poll()
+            lock.lock(); let now = timers?.first { $0.id == id }; lock.unlock()
+            switch op {
+            case .start: if let now, Self.isRunning(now.state) { return }
+            case .stop: if let now, !Self.isRunning(now.state) { return }
+            case .reset: return
+            }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        log.warn("timer read-back mismatch id=\(t.id) op=\(op.rawValue)")
+        throw ServiceError("Timer \(t.name) did not \(op.rawValue)")
+    }
+
+    static func isRunning(_ state: String) -> Bool { state == "running" || state == "overrunning" }
+
     // MARK: Requests
 
     private func send(_ method: String, _ path: String, _ body: Data?) async throws -> Data {
@@ -111,6 +178,77 @@ public final class ProPresenterService: PresentationService, @unchecked Sendable
         return Slide(text: text, notes: o["notes"] as? String ?? "", uuid: uuid)
     }
 
+    /// /v1/presentation/active -> uuid, name, flattened slides (index runs across groups).
+    private static func activePresentation(_ d: Data) -> (uuid: String, name: String?, slides: [PPSlide])? {
+        guard let o = obj(d), let p = o["presentation"] as? [String: Any] else { return nil }
+        let id = p["id"] as? [String: Any]
+        var out: [PPSlide] = []
+        for g in p["groups"] as? [[String: Any]] ?? [] {
+            let group = (g["name"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            for sl in g["slides"] as? [[String: Any]] ?? [] {
+                let label = (sl["label"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                out.append(PPSlide(index: out.count, label: label, text: sl["text"] as? String ?? "", group: group))
+            }
+        }
+        return (id?["uuid"] as? String ?? "", id?["name"] as? String, out)
+    }
+
+    /// "[-]HH:MM:SS" (or "MM:SS") -> seconds.
+    static func seconds(_ display: String) -> Int? {
+        let neg = display.hasPrefix("-")
+        let parts = display.drop { $0 == "-" }.split(separator: ":").map { Int($0.trimmingCharacters(in: .whitespaces)) }
+        guard !parts.isEmpty, parts.count <= 3, !parts.contains(where: { $0 == nil }) else { return nil }
+        let v = parts.reduce(0) { $0 * 60 + ($1 ?? 0) }
+        return neg ? -v : v
+    }
+
+    /// Timers are optional: a failure leaves the slide poll healthy and publishes timers = nil.
+    private func pollTimers() async -> [PPTimerState]? {
+        do {
+            let d = try await get("/v1/timers/current")
+            guard let arr = (try? JSONSerialization.jsonObject(with: d)) as? [[String: Any]] else {
+                throw PollFailure.other("bad-json")
+            }
+            let rows: [(id: String, name: String, time: String, state: String)] = arr.compactMap { t in
+                let id = t["id"] as? [String: Any]
+                guard let uuid = id?["uuid"] as? String, !uuid.isEmpty else { return nil }
+                return (uuid, id?["name"] as? String ?? "Timer", t["time"] as? String ?? "", t["state"] as? String ?? "stopped")
+            }
+            lock.lock(); let needConfig = rows.contains { timerCountdown[$0.id] == nil }; lock.unlock()
+            if needConfig {
+                var kinds: [String: Bool] = [:]
+                if let cd = try? await get("/v1/timers"),
+                   let cfg = (try? JSONSerialization.jsonObject(with: cd)) as? [[String: Any]] {
+                    for c in cfg {
+                        guard let uuid = (c["id"] as? [String: Any])?["uuid"] as? String else { continue }
+                        kinds[uuid] = c["countdown"] != nil || c["count_down_to_time"] != nil
+                    }
+                } else {
+                    log.debug("timer config fetch failed")
+                }
+                for r in rows where kinds[r.id] == nil { kinds[r.id] = false }
+                lock.lock(); timerCountdown = kinds; lock.unlock()
+            }
+            lock.lock()
+            let kinds = timerCountdown
+            if timersFailing { log.info("timers readable again") }
+            timersFailing = false
+            lock.unlock()
+            return rows.map { r in
+                PPTimerState(id: r.id, name: r.name, state: r.state, display: r.time,
+                             remainingSec: kinds[r.id] == true ? Self.seconds(r.time) : nil)
+            }
+        } catch {
+            let detail: String
+            if case PollFailure.http(let c) = error { detail = "HTTP \(c)" }
+            else if case PollFailure.other(let c) = error { detail = c }
+            else { detail = errorCode(error) }
+            lock.lock(); let first = !timersFailing; timersFailing = true; lock.unlock()
+            if first { log.debug("timers poll failed detail=\(detail)") }
+            return nil
+        }
+    }
+
     // MARK: Poll
 
     private func poll() async {
@@ -127,22 +265,23 @@ public final class ProPresenterService: PresentationService, @unchecked Sendable
             var name = pid?["name"] as? String
 
             lock.lock()
-            let uuidChanged = uuid != presentationUUID
+            let needSlides = uuid != presentationUUID || (slides == nil && uuid?.isEmpty == false)
             lock.unlock()
-            if uuidChanged {
-                var count: Int?
+            if needSlides {
                 if let uuid, !uuid.isEmpty {
-                    if let d = try? await get("/v1/presentation/active"), let o = Self.obj(d),
-                       let p = o["presentation"] as? [String: Any] {
-                        let groups = p["groups"] as? [[String: Any]] ?? []
-                        count = groups.reduce(0) { $0 + (($1["slides"] as? [Any])?.count ?? 0) }
-                        if name == nil, let id = p["id"] as? [String: Any] { name = id["name"] as? String }
+                    if let d = try? await get("/v1/presentation/active"), let active = Self.activePresentation(d) {
+                        if name == nil { name = active.name }
+                        lock.lock(); presentationUUID = uuid; slides = active.slides; slideCount = active.slides.count; lock.unlock()
                     } else {
+                        // Keep the uuid unset so the next poll retries the fetch.
                         log.debug("presentation fetch failed uuid=\(uuid)")
+                        lock.lock(); presentationUUID = nil; slides = nil; slideCount = nil; lock.unlock()
                     }
+                } else {
+                    lock.lock(); presentationUUID = uuid; slides = nil; slideCount = nil; lock.unlock()
                 }
-                lock.lock(); presentationUUID = uuid; slideCount = count; lock.unlock()
             }
+            let timerList = await pollTimers()
 
             var stage = ""
             if let stageData {
@@ -158,8 +297,10 @@ public final class ProPresenterService: PresentationService, @unchecked Sendable
             var s = PPState(presentationName: name ?? state.presentationName,
                             slideIndex: index, slideCount: slideCount,
                             current: Self.slide(status?["current"]), next: Self.slide(status?["next"]),
-                            stageMessage: stage, stageMessageFrom: stage.isEmpty ? nil : ownMessage?.from)
+                            stageMessage: stage, stageMessageFrom: stage.isEmpty ? nil : ownMessage?.from,
+                            presentationUUID: presentationUUID, slides: slides, timers: timerList)
             if uuid == nil { s.presentationName = name }
+            timers = timerList
             state = s
             failures = 0
             lock.unlock()
