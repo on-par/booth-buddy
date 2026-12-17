@@ -265,7 +265,7 @@ public final class PCOPlanService: PlanService, @unchecked Sendable {
         }
         let items = Self.mapItems(itemRes, plan: planRes, currentId: currentId)
         let idx = items.firstIndex { $0.status == .current }
-        var s = PCOState(serviceLabel: Self.label(planRes), items: items, currentItemId: idx.map { items[$0].id },
+        let s = PCOState(serviceLabel: Self.label(planRes), items: items, currentItemId: idx.map { items[$0].id },
                          currentIndex: idx, liveStartMs: idx == nil ? nil : liveStart,
                          controllerName: controllerName, canControl: !controlDenied,
                          controllerIsMe: meId.map { $0 == controllerId }, controllerId: controllerId)
