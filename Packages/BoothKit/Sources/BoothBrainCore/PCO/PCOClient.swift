@@ -133,12 +133,18 @@ final class PCOClient: @unchecked Sendable {
                       query: [.init(name: "per_page", value: "100")]).data
     }
 
+    /// The Services person behind these credentials. UNVERIFIED: path /services/v2/me from the API docs, and that its id
+    /// is the same id the Live `controller` relationship carries.
+    func me() async throws -> PCOResource? {
+        try await get("/me").first
+    }
+
     /// Live document for the plan's own `live` link (path is never hardcoded).
     func live(url liveURL: String) async throws -> PCODocument {
         try await get(liveURL, query: [.init(name: "include", value: "current_item_time,next_item_time,controller")])
     }
 
-    /// POST {live self link}/{action}.
+    /// POST {live self link}/{action}. UNVERIFIED actions: go_to_next_item, go_to_previous_item, toggle_control.
     func liveAction(selfLink: String, action: String) async throws {
         var base = selfLink
         while base.hasSuffix("/") { base.removeLast() }
