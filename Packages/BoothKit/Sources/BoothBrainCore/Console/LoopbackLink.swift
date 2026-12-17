@@ -43,7 +43,7 @@ public final class LoopbackLink: ConsoleLink {
 
     /// Main queue. Follows runtime.hub: attaches when the Host is up, re-attaches after a restart.
     private func attachIfNeeded() {
-        let current = runtime.isRunning ? runtime.hub : nil
+        let current = runtime.isServing ? runtime.hub : nil
         guard current !== hub else { return }
         detach(reason: current == nil ? "host_stopped" : "host_restarted")
         guard let current else { return }

@@ -26,17 +26,21 @@ public struct BrainLaunchOptions: Sendable {
 public final class BrainRuntime: @unchecked Sendable {
     public static let shared = BrainRuntime()
 
-    public private(set) var config = BrainConfig()
-    public private(set) var configURL = BrainConfig.defaultPath
-    public private(set) var hub: Hub?
-    public private(set) var services: BrainServices?
-    public private(set) var router: CommandRouter?
-    public private(set) var pairingCode = "000000"
-    public private(set) var isRunning = false
-    public private(set) var simMode = true
-    public private(set) var hostId = UUID().uuidString
+    // Written only under `lifecycle`, read from the main thread (console UI) and service queues: each is lock-guarded.
+    @Guarded public private(set) var config = BrainConfig()
+    @Guarded public private(set) var configURL = BrainConfig.defaultPath
+    @Guarded public private(set) var hub: Hub?
+    @Guarded public private(set) var services: BrainServices?
+    @Guarded public private(set) var router: CommandRouter?
+    @Guarded public private(set) var pairingCode = "000000"
+    @Guarded public private(set) var isRunning = false
+    /// True only once boot has fully finished (force-mute done, router and listeners up) and until teardown begins.
+    /// The Host window attaches on this, so it never shows "connected" while its commands would be dropped.
+    @Guarded public private(set) var isServing = false
+    @Guarded public private(set) var simMode = true
+    @Guarded public private(set) var hostId = UUID().uuidString
     /// Set when the last start() failed (plain words, no secrets).
-    public private(set) var lastError: String?
+    @Guarded public private(set) var lastError: String?
 
     private var options = BrainLaunchOptions()
     private var server: BrainServer?
@@ -46,6 +50,8 @@ public final class BrainRuntime: @unchecked Sendable {
     private var simLighting: SimLightingSink?
     private var activity: NSObjectProtocol?
     private let lifecycle = AsyncMutex()
+    /// Stops for services started during a boot that failed before `services` was assigned (run newest first).
+    private var bootCleanup: [() async -> Void] = []
     private let log = Log("BrainRuntime")
 
     public init() {}
@@ -161,6 +167,7 @@ public final class BrainRuntime: @unchecked Sendable {
         }
         if cfg.mixerMode == .sim, let p = mixer as? DebugRouteProvider { providers.append(p) }
         mixer.start(hub: hub)
+        bootCleanup.append { mixer.stop() }
 
         // 5. Talkback (guard + Brain audio sink), force-mute BEFORE clients can connect
         let sink: TalkbackAudioSink
@@ -174,6 +181,7 @@ public final class BrainRuntime: @unchecked Sendable {
                                      gate: mixer.gate, sink: sink, hub: hub,
                                      mixerOnline: { [weak mixer] in mixer?.isOnline ?? false },
                                      audioLive: cfg.audioMode == .device)
+        bootCleanup.append { await guardian.shutdown() }
         if cfg.mixerMode != .off {
             await waitForMixer(mixer, timeoutMs: 1500)
             await guardian.bootForceMute()
@@ -183,6 +191,7 @@ public final class BrainRuntime: @unchecked Sendable {
 
         // 6. Audio
         sink.start(hub: hub)
+        bootCleanup.append { sink.stop() }
         let listen: ListenInService
         switch cfg.audioMode {
         case .device: listen = ListenInEngine(config: cfg.listen, simulated: false)
@@ -190,6 +199,7 @@ public final class BrainRuntime: @unchecked Sendable {
         case .off: listen = OffListenService()
         }
         listen.start(hub: hub)
+        bootCleanup.append { listen.stop() }
 
         // 7. Other adapters
         let presentation: PresentationService
@@ -245,6 +255,7 @@ public final class BrainRuntime: @unchecked Sendable {
                                      lighting: lighting, listen: listen, talkbackSink: sink, talkback: guardian,
                                      chat: chat, flight: flight, simConsole: simConsole)
         self.services = services
+        bootCleanup = []
         let router = CommandRouter(hub: hub, services: services, policy: policy)
         self.router = router
 
@@ -259,6 +270,7 @@ public final class BrainRuntime: @unchecked Sendable {
         self.debug = debug
         try debug.start()
 
+        isServing = true
         hub.record(FlightDraft(kind: .auto, source: .system, text: simMode ? "Booth Brain started (simulators)" : "Booth Brain started"))
         log.info("Booth Brain '\(cfg.brainName)' up ws=\(cfg.port) http=127.0.0.1:\(cfg.httpPort) sim=\(simMode) pairing=\(pairingCode)")
     }
@@ -266,6 +278,11 @@ public final class BrainRuntime: @unchecked Sendable {
     /// Tears down whatever is up. Talkback first (closes and force-mutes with read-back), then listeners (awaited).
     private func teardown() async {
         guard isRunning else { return }
+        isServing = false
+        // A boot that failed part-way: stop what it started (talkback before the mixer it mutes through).
+        let partial = bootCleanup
+        bootCleanup = []
+        for stop in partial.reversed() { await stop() }
         await services?.talkback.shutdown()
         await server?.stop()
         await debug?.stop()
