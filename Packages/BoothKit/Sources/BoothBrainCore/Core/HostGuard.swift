@@ -1,4 +1,4 @@
-// HostGuard: one Host per booth (I6). Called by BrainRuntime before any device is touched.
+// HostGuard: one Host per booth. Called by BrainRuntime before any device is touched.
 // A non-sim Host browses _boothbuddy._tcp for 1.5 s and refuses to start when another service advertises
 // TXT role=host, sim=0 with a different id. Sim Hosts never block and are never blocked.
 import Foundation

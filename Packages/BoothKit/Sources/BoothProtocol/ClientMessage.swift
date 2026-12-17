@@ -1,4 +1,4 @@
-// Client -> Brain messages. contracts-v1 plus additive contracts-v2 (all new fields optional).
+// Client -> Brain messages. Fields added after v1 are additive and optional.
 import Foundation
 
 public struct Empty: Codable, Equatable, Sendable { public init() {} }
@@ -46,9 +46,9 @@ public struct StageMessage: Codable, Equatable, Sendable {
 
 public struct PCOAdvance: Codable, Equatable, Sendable {
     public var direction: Direction
-    /// contracts-v2: the item the sender believes is current. A mismatch is refused with stale_state.
+    /// The item the sender believes is current. A mismatch is refused with stale_state.
     public var expectItemId: String?
-    /// contracts-v2: Brain-clock send time.
+    /// Brain-clock send time.
     public var atMs: Int64?
     public init(direction: Direction, expectItemId: String? = nil, atMs: Int64? = nil) {
         self.direction = direction; self.expectItemId = expectItemId; self.atMs = atMs
@@ -131,7 +131,7 @@ public enum ClientMessage: Equatable, Sendable {
     case flightLog(FlightLog)
     case flightList
     case flightExport(FlightExport)
-    // contracts-v2
+    // Added after v1
     case mixerSetStrip(SetStrip)
     case mixerSubscribe(MixerSubscribe)
     case ppTriggerIndex(PPTriggerIndex)

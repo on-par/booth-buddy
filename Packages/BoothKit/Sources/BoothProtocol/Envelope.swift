@@ -1,4 +1,4 @@
-// Envelope {"v":1,"t":"<type>","id":"<optional>","p":{...}} and the JSON codec. v stays 1; contracts-v2 is additive.
+// Envelope {"v":1,"t":"<type>","id":"<optional>","p":{...}} and the JSON codec. v stays 1; later fields are additive.
 import Foundation
 
 public let boothProtocolVersion = 1

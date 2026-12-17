@@ -1,5 +1,5 @@
 // Brain configuration: ~/Library/Application Support/BoothBrain/config.json (outside the repo).
-// Every key is optional when decoding; missing keys take the defaults below. contracts-v2 keys are additive.
+// Every key is optional when decoding; missing keys take the defaults below. Keys added after v1 are additive.
 import Foundation
 import BoothProtocol
 import BoothSupport
@@ -44,7 +44,7 @@ public struct BrainConfig: Codable, Equatable, Sendable {
         ]
         /// sim | live | off. nil = derived from `sim.mixer`.
         public var mode: DeviceMode?
-        /// Main LR / mono writes ship disarmed (I10).
+        /// Main LR / mono writes ship disarmed.
         public var allowMain = false
         public init() {}
         public init(from d: Decoder) throws {
@@ -146,7 +146,7 @@ public struct BrainConfig: Codable, Equatable, Sendable {
     public struct ATEM: Codable, Equatable, Sendable {
         public var host = "192.0.2.30"
         public var mode: ATEMMode = .native
-        /// Live switcher writes ship disarmed (I10). The simulator is always armed.
+        /// Live switcher writes ship disarmed. The simulator is always armed.
         public var controlArmed = false
         public init() {}
         public init(from d: Decoder) throws {
@@ -162,7 +162,7 @@ public struct BrainConfig: Codable, Equatable, Sendable {
         /// Raw OSC address override. Empty = built from the preset (`page` + `cue`).
         public var address: String
         public var args: [Double]?
-        // contracts-v2 (optional)
+        // Added after v1 (optional)
         /// Lightkey page and cue name for the preset address /live/{page}/cue/{cue}/activate.
         public var page: String?
         public var cue: String?
@@ -253,7 +253,7 @@ public struct BrainConfig: Codable, Equatable, Sendable {
     public var atem = ATEM()
     public var lighting = Lighting()
 
-    // contracts-v2 (all optional)
+    // Added after v1 (all optional)
     public enum AudioMode: String, Codable, Equatable, Sendable { case off, sim, device }
     public struct Audio: Codable, Equatable, Sendable {
         /// off = control-only Host (listen off, talkback refused); sim = tone source; device = real devices only

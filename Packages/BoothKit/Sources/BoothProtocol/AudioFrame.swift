@@ -1,4 +1,4 @@
-// Binary audio frame. FROZEN at contracts-v1.
+// Binary audio frame. Stable since protocol v1.
 //  byte 0     0xBB
 //  byte 1     kind (1 listen Brain->phone, 2 talkback phone->Brain)
 //  byte 2     channels

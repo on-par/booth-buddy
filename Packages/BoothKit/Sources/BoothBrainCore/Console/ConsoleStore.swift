@@ -1,5 +1,5 @@
 // The console's single source of truth. Reduces ServerMessages from a ConsoleLink and exposes actions.
-// Views read ConsoleStore only; they never call a service (I5). Main actor.
+// Views read ConsoleStore only; they never call a service. Main actor.
 import Foundation
 import Observation
 

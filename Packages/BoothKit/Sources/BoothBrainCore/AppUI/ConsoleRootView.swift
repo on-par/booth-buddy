@@ -1,5 +1,5 @@
 // Single-window Booth Brain console. Host role: in-process LoopbackLink to the local BrainRuntime.
-// Remote role: RemoteLink to another Host; this app then never constructs mixer/talkback/audio services (I6).
+// Remote role: RemoteLink to another Host; this app then never constructs mixer/talkback/audio services.
 // Launch args (also UserDefaults): -bbRole host|remote, -bbHost <host>, -bbPort <n>, -bbCode <6 digits>, -bbTab <tab>.
 import SwiftUI
 import BoothDesign

@@ -1,4 +1,4 @@
-// contracts-v2: additive wire types for the backstage command center. Protocol version stays 1.
+// Additive wire types for the backstage command center. Protocol version stays 1.
 // Every new field on an existing message is Optional, and decoding is lenient so new values never break welcome.
 import Foundation
 

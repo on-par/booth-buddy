@@ -1,4 +1,4 @@
-// Shared WebSocket client over Network.framework (used by the phone and boothsmoke). FROZEN at contracts-v1.
+// Shared WebSocket client over Network.framework (used by the phone and boothsmoke). Stable since protocol v1.
 // No URLSession: NWConnection only, so plain ws:// on the LAN needs no ATS exception on iOS.
 import Foundation
 import Network

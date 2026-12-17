@@ -1,7 +1,7 @@
 // Composition root. Builds every service from BrainConfig, choosing the real adapter pointed at a local
-// simulator server, an in-process sim, or an "off" stand-in. Coordinator-owned.
+// simulator server, an in-process sim, or an "off" stand-in.
 //
-// Boot order (I4): config -> HostGuard -> hub + flight -> mixer (sim server first if sim)
+// Boot order: config -> HostGuard -> hub + flight -> mixer (sim server first if sim)
 //             -> await talkback.bootForceMute() -> audio -> other adapters -> router -> WebSocket listener + Bonjour.
 // Clients cannot connect before the force-mute attempt completes. The same order runs on every restart/Apply.
 // start() is fail-clean: anything it started is torn down (listeners awaited) before the error is rethrown.
@@ -128,7 +128,7 @@ public final class BrainRuntime: @unchecked Sendable {
         // Data (flight log, chat) lives next to an explicit config file, else in Application Support.
         let dir = options.configPath != nil ? url.deletingLastPathComponent() : BrainConfig.supportDirectory
 
-        // 2. One Host per booth (I6)
+        // 2. One Host per booth
         if let reason = await HostGuard.check(HostGuard.Context(hostId: hostId, brainName: cfg.brainName, simMode: simMode,
                                                                 override: options.allowSecondHost)) {
             throw ServiceError(reason)

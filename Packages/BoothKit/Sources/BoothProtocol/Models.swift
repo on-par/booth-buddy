@@ -1,4 +1,4 @@
-// Wire protocol v1 domain models. FROZEN at contracts-v1: changes after the freeze are additive and optional only.
+// Wire protocol v1 domain models. Stable: later changes are additive and optional only.
 import Foundation
 
 public enum LinkID: String, Codable, Equatable, Sendable, CaseIterable {
@@ -52,7 +52,7 @@ public struct PPState: Codable, Equatable, Sendable {
     public var next: Slide?
     public var stageMessage: String
     public var stageMessageFrom: String?
-    // contracts-v2 (optional)
+    // Added after v1 (optional)
     public var presentationUUID: String?
     public var slides: [PPSlide]?
     public var timers: [PPTimerState]?
@@ -97,7 +97,7 @@ public struct PCOState: Codable, Equatable, Sendable {
     public var liveStartMs: Int64?
     public var controllerName: String?
     public var canControl: Bool?
-    // contracts-v2 (optional)
+    // Added after v1 (optional)
     public var controllerIsMe: Bool?
     public var controllerId: String?
     public init(serviceLabel: String = "", items: [PlanItem] = [], currentItemId: String? = nil, currentIndex: Int? = nil,
@@ -143,7 +143,7 @@ public struct ATEMState: Codable, Equatable, Sendable {
     public var streamDurationSec: Int?
     public var recordDurationSec: Int?
     public var asOfMs: Int64
-    // contracts-v2 (optional)
+    // Added after v1 (optional)
     public var macros: [ATEMMacroInfo]?
     /// Free-form switcher state words, e.g. "idle", "connecting", "streaming", "stopping".
     public var streamState: String?
@@ -166,7 +166,7 @@ public struct LightCue: Codable, Equatable, Sendable, Identifiable {
     public var id: String
     public var name: String
     public var subtitle: String?
-    /// contracts-v2: "osc" or "midi".
+    /// "osc" or "midi".
     public var transport: String?
     public init(id: String, name: String, subtitle: String? = nil, transport: String? = nil) {
         self.id = id; self.name = name; self.subtitle = subtitle; self.transport = transport
@@ -184,7 +184,7 @@ public struct LightingState: Codable, Equatable, Sendable {
     public var lastCueId: String?
     public var lastSentMs: Int64?
     public var confirmed: Bool
-    // contracts-v2 (optional)
+    // Added after v1 (optional)
     /// "cue", "next" or "previous".
     public var lastAction: String?
     public var lastSentBy: String?
@@ -300,7 +300,7 @@ public struct BoothSnapshot: Codable, Equatable, Sendable {
     public var links: [LinkStatus]
     public var presence: [Peer]
     public var ptt: PTTState
-    // contracts-v2 (optional)
+    // Added after v1 (optional)
     public var devices: [DeviceStatus]?
     public var strips: [MixerStrip]?
     public init(mixer: MixerState = MixerState(), pp: PPState = PPState(), pco: PCOState = PCOState(),

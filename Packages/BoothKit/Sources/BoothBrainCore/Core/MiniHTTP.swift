@@ -1,5 +1,5 @@
 // Tiny HTTP/1.1 server (route table, one request per connection) and a raw HTTP client
-// that handles Content-Length and chunked responses. FROZEN at contracts-v1.
+// that handles Content-Length and chunked responses. Stable since protocol v1.
 import Foundation
 import Network
 import BoothSupport

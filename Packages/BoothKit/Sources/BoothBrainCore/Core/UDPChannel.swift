@@ -1,4 +1,4 @@
-// UDP helpers over Network.framework. FROZEN at contracts-v1.
+// UDP helpers over Network.framework. Stable since protocol v1.
 import Foundation
 import Network
 import BoothSupport

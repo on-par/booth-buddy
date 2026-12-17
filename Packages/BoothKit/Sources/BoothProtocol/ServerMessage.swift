@@ -1,4 +1,4 @@
-// Brain -> client messages. contracts-v1 plus additive contracts-v2 (all new fields optional).
+// Brain -> client messages. Fields added after v1 are additive and optional.
 import Foundation
 
 public struct Welcome: Codable, Equatable, Sendable {
@@ -8,7 +8,7 @@ public struct Welcome: Codable, Equatable, Sendable {
     public var simMode: Bool
     public var snapshot: BoothSnapshot
     public var config: ClientConfig
-    // contracts-v2 (optional)
+    // Added after v1 (optional)
     /// Feature words the Host supports, e.g. "router", "strips", "devices", "ptt.kill".
     public var capabilities: [String]?
     public var hostId: String?
@@ -42,7 +42,7 @@ public struct Ack: Codable, Equatable, Sendable {
     public var id: String
     public var ok: Bool
     public var error: String?
-    /// contracts-v2: machine-readable reason (see AckCode). Optional.
+    /// Machine-readable reason (see AckCode). Optional.
     public var code: String?
     public init(id: String, ok: Bool, error: String? = nil, code: String? = nil) {
         self.id = id; self.ok = ok; self.error = error; self.code = code
@@ -128,7 +128,7 @@ public enum ServerMessage: Equatable, Sendable {
     case flightList(FlightList)
     case flightExportData(FlightExportData)
     case alert(Alert)
-    // contracts-v2
+    // Added after v1
     case mixerStrips(MixerStrips)
     case mixerLevels(MixerLevels)
     case devicesState(DevicesState)

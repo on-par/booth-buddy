@@ -1,4 +1,4 @@
-// Brain internal contracts. contracts-v1 plus additive contracts-v2: every new service method
+// Brain internal contracts. Later additions are additive: every new service method
 // has a default "unsupported" implementation below, so adapters compile untouched and each adapter overrides what it supports.
 import Foundation
 import BoothProtocol
@@ -18,7 +18,7 @@ public struct FlightDraft: Equatable, Sendable {
 /// Error with a user-facing message, returned in `ack.error`.
 public struct ServiceError: Error, LocalizedError, Equatable, Sendable {
     public var message: String
-    /// Machine-readable ack code (contracts-v2). nil = generic failure.
+    /// Machine-readable ack code. nil = generic failure.
     public var code: AckCode?
     public init(_ message: String, code: AckCode? = nil) { self.message = message; self.code = code }
     public var errorDescription: String? { message }
@@ -37,11 +37,11 @@ public protocol BrainHub: AnyObject {
     func publish(lighting: LightingState)
     func publish(link: LinkStatus)
     func publish(ptt: PTTState)
-    /// contracts-v2: rich device health (overrides the status derived from publish(link:) for that id).
+    /// Rich device health (overrides the status derived from publish(link:) for that id).
     func publish(device: DeviceStatus)
-    /// contracts-v2: full strip list (mixer.strips). Broadcast on change.
+    /// Full strip list (mixer.strips). Broadcast on change.
     func publish(strips: [MixerStrip])
-    /// contracts-v2: bus/main/ch levels, 10 Hz, droppable, sent only to mixer.subscribe{levels:true} clients.
+    /// Bus/main/ch levels, 10 Hz, droppable, sent only to mixer.subscribe{levels:true} clients.
     func publish(levels: MixerLevels)
     func record(_ draft: FlightDraft)
     func alert(_ level: AlertLevel, _ text: String)
@@ -81,7 +81,7 @@ public protocol MixerService: AnyObject {
     func setFader(channel: Int, value: Double) async throws
     var isOnline: Bool { get }
     var gate: TalkbackConsoleGate { get }
-    /// contracts-v2. The adapter enforces X32WritePolicy (talkback strip, sends, LR/mono, routing are never reachable).
+    /// The adapter enforces X32WritePolicy (talkback strip, sends, LR/mono, routing are never reachable).
     func setStrip(_ command: SetStrip) async throws
 }
 
@@ -105,7 +105,7 @@ public protocol PresentationService: AnyObject {
     func trigger(_ action: SlideAction) async throws
     func setStageMessage(_ text: String, from: String?) async throws
     func clearStageMessage() async throws
-    // contracts-v2
+    // Added after v1
     func trigger(index: Int, presentationUUID: String?) async throws
     func timer(id: String, op: TimerOp) async throws
 }
@@ -120,7 +120,7 @@ public protocol PlanService: AnyObject {
     func stop()
     func advance(_ direction: Direction) async throws
     func takeControl() async throws
-    // contracts-v2
+    // Added after v1
     /// Refuses with stale_state when `expectItemId` is set and is not the current item.
     func advance(_ direction: Direction, expectItemId: String?) async throws
     /// take only when not controller (confirm_required if someone else controls and !confirmed); release only when controller.
@@ -142,7 +142,7 @@ public extension PlanService {
 public protocol SwitcherService: AnyObject {
     func start(hub: BrainHub)
     func stop()
-    // contracts-v2. Services check every expect* against current state (stale_state) before writing.
+    // Services check every expect* against current state (stale_state) before writing.
     func setPreview(input: Int) async throws
     func setProgram(input: Int, expectProgram: Int?) async throws
     func cut(expectProgram: Int?, expectPreview: Int?) async throws
@@ -167,7 +167,7 @@ public protocol LightingService: AnyObject {
     func stop()
     func trigger(cueId: String) async throws
     func next() async throws
-    // contracts-v2: `by` is the actor name for lastSentBy. After next/previous the service never guesses the cue.
+    // `by` is the actor name for lastSentBy. After next/previous the service never guesses the cue.
     func trigger(cueId: String, by: String) async throws
     func next(by: String) async throws
     func previous(by: String) async throws
@@ -218,7 +218,7 @@ public protocol TalkbackService: AnyObject {
     func shutdown() async
     func debugStats() -> TalkbackDebugStats
     var currentState: PTTState { get }
-    /// contracts-v2: closes any open or opening press (reason operator_kill). Only ever closes.
+    /// Closes any open or opening press (reason operator_kill). Only ever closes.
     func operatorKill(by: String)
 }
 

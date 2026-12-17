@@ -1,7 +1,7 @@
-// The ONE command path (I5). Phones, the Host window (LoopbackLink) and Remote Consoles all land here.
+// The ONE command path. Phones, the Host window (LoopbackLink) and Remote Consoles all land here.
 // Pipeline: paired peer -> permission(role -> group) -> confirm gate -> freshness(atMs) -> dedupe
 //           -> per-device serial executor -> service call -> ack{ok, code, error} -> flight record with actor.
-// No client-supplied OSC address ever reaches a service: every message is a typed command (I3).
+// No client-supplied OSC address ever reaches a service: every message is a typed command.
 import Foundation
 
 /// Role -> permission groups, confirm and freshness rules. Pure values; built from BrainConfig.
@@ -10,7 +10,7 @@ public struct CommandPolicy: Sendable {
                                    "ptt.kill", "chat", "flight", "atem.preview", "atem.cut", "atem.macro", "atem.stream"]
     public static let producerDefault = ["mixer.mics", "pp.basic", "pco", "lighting", "listen", "ptt", "ptt.kill", "chat",
                                          "flight", "atem.preview"]
-    /// Commands older (or further ahead) than this on the Brain clock are refused with stale_command (I8).
+    /// Commands older (or further ahead) than this on the Brain clock are refused with stale_command.
     public static let maxCommandAgeMs: Int64 = 2000
     public static let dedupeWindowMs: Int64 = 300
 

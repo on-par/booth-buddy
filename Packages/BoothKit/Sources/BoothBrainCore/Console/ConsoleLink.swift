@@ -1,5 +1,5 @@
 // How a console window talks to a Host: in-process (LoopbackLink) or over WebSocket (RemoteLink).
-// Both deliver exactly the ServerMessages a phone would get, and both send through CommandRouter (I5).
+// Both deliver exactly the ServerMessages a phone would get, and both send through CommandRouter.
 import Foundation
 
 public enum ConsoleLinkEvent {

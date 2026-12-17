@@ -1,4 +1,4 @@
-// Push-to-talk wire models. FROZEN at contracts-v1.
+// Push-to-talk wire models. Stable since protocol v1.
 import Foundation
 
 public enum PTTPhase: String, Codable, Equatable, Sendable {
@@ -40,7 +40,7 @@ public enum PTTCloseReason: String, Codable, Equatable, Sendable, CaseIterable {
     case unsafeRouting = "unsafe_routing"
     case consoleOffline = "console_offline"
     case brainShutdown = "brain_shutdown"
-    /// contracts-v2: an operator pressed Kill talkback.
+    /// An operator pressed Kill talkback.
     case operatorKill = "operator_kill"
 }
 

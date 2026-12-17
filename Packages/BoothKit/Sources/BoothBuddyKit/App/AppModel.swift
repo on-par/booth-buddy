@@ -1,4 +1,4 @@
-// The single source of truth for the iPhone UI. FROZEN public surface (coordinator). LANE J owns the bodies.
+// The single source of truth for the iPhone UI.
 // Screens read AppModel from the environment and never touch Net or Audio directly.
 // UI state comes only from Brain messages: "on air" shows only on a confirmed ptt.state `open`.
 import Foundation

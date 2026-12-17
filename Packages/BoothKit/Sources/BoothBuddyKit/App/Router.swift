@@ -1,4 +1,4 @@
-// Navigation routes. FROZEN (coordinator).
+// Navigation routes.
 import Foundation
 
 public enum Route: Hashable, Sendable {
