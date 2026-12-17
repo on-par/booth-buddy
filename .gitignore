@@ -20,3 +20,12 @@ DerivedData/
 *.pem
 Secrets.swift
 Config.local.*
+
+# Build output and local tools (never commit)
+build/
+.tools/
+.lanes/
+*.local.json
+Config/Local.xcconfig
+node_modules/
+.build-*/

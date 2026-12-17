@@ -1,0 +1,262 @@
+// Wire protocol v1 domain models. FROZEN at contracts-v1: changes after the freeze are additive and optional only.
+import Foundation
+
+public enum LinkID: String, Codable, Equatable, Sendable, CaseIterable {
+    case mixer, propresenter, pco, atem, lighting, audio
+}
+
+public enum LinkState: String, Codable, Equatable, Sendable {
+    case connected, connecting, offline, sim, disabled
+}
+
+public struct LinkStatus: Codable, Equatable, Sendable {
+    public var id: LinkID
+    public var status: LinkState
+    public var detail: String?
+    public init(id: LinkID, status: LinkState, detail: String? = nil) {
+        self.id = id; self.status = status; self.detail = detail
+    }
+}
+
+public struct MixerChannel: Codable, Equatable, Sendable, Identifiable {
+    public var id: Int
+    public var name: String
+    public var role: String?
+    public var muted: Bool
+    public var fader: Double
+    public init(id: Int, name: String, role: String? = nil, muted: Bool, fader: Double) {
+        self.id = id; self.name = name; self.role = role; self.muted = muted; self.fader = fader
+    }
+}
+
+public struct MixerState: Codable, Equatable, Sendable {
+    public var channels: [MixerChannel]
+    public init(channels: [MixerChannel] = []) { self.channels = channels }
+}
+
+public struct Slide: Codable, Equatable, Sendable {
+    public var text: String
+    public var notes: String
+    public var uuid: String
+    public init(text: String, notes: String = "", uuid: String) {
+        self.text = text; self.notes = notes; self.uuid = uuid
+    }
+}
+
+public struct PPState: Codable, Equatable, Sendable {
+    public var presentationName: String?
+    public var slideIndex: Int?
+    public var slideCount: Int?
+    public var current: Slide?
+    public var next: Slide?
+    public var stageMessage: String
+    public var stageMessageFrom: String?
+    public init(presentationName: String? = nil, slideIndex: Int? = nil, slideCount: Int? = nil,
+                current: Slide? = nil, next: Slide? = nil, stageMessage: String = "", stageMessageFrom: String? = nil) {
+        self.presentationName = presentationName; self.slideIndex = slideIndex; self.slideCount = slideCount
+        self.current = current; self.next = next; self.stageMessage = stageMessage; self.stageMessageFrom = stageMessageFrom
+    }
+}
+
+public enum PlanItemKind: String, Codable, Equatable, Sendable { case song, header, item, media }
+public enum PlanItemStatus: String, Codable, Equatable, Sendable { case done, current, upcoming }
+
+public struct PlanItem: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var title: String
+    public var kind: PlanItemKind
+    public var lengthSec: Int
+    public var scheduledStartMs: Int64?
+    public var detail: String?
+    public var status: PlanItemStatus
+    public init(id: String, title: String, kind: PlanItemKind, lengthSec: Int, scheduledStartMs: Int64? = nil,
+                detail: String? = nil, status: PlanItemStatus) {
+        self.id = id; self.title = title; self.kind = kind; self.lengthSec = lengthSec
+        self.scheduledStartMs = scheduledStartMs; self.detail = detail; self.status = status
+    }
+}
+
+public struct PCOState: Codable, Equatable, Sendable {
+    public var serviceLabel: String
+    public var items: [PlanItem]
+    public var currentItemId: String?
+    public var currentIndex: Int?
+    public var liveStartMs: Int64?
+    public var controllerName: String?
+    public var canControl: Bool?
+    public init(serviceLabel: String = "", items: [PlanItem] = [], currentItemId: String? = nil, currentIndex: Int? = nil,
+                liveStartMs: Int64? = nil, controllerName: String? = nil, canControl: Bool? = nil) {
+        self.serviceLabel = serviceLabel; self.items = items; self.currentItemId = currentItemId
+        self.currentIndex = currentIndex; self.liveStartMs = liveStartMs; self.controllerName = controllerName
+        self.canControl = canControl
+    }
+}
+
+public struct TeamMember: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var name: String
+    public var position: String
+    public var status: String
+    public init(id: String, name: String, position: String, status: String) {
+        self.id = id; self.name = name; self.position = position; self.status = status
+    }
+}
+
+public struct TeamState: Codable, Equatable, Sendable {
+    public var members: [TeamMember]
+    public init(members: [TeamMember] = []) { self.members = members }
+}
+
+public struct ATEMInput: Codable, Equatable, Sendable, Identifiable {
+    public var id: Int
+    public var shortName: String
+    public var longName: String
+    public init(id: Int, shortName: String, longName: String) {
+        self.id = id; self.shortName = shortName; self.longName = longName
+    }
+}
+
+public struct ATEMState: Codable, Equatable, Sendable {
+    public var model: String?
+    public var programInput: Int?
+    public var previewInput: Int?
+    public var inputs: [ATEMInput]
+    public var streaming: Bool
+    public var recording: Bool
+    public var streamDurationSec: Int?
+    public var recordDurationSec: Int?
+    public var asOfMs: Int64
+    public init(model: String? = nil, programInput: Int? = nil, previewInput: Int? = nil, inputs: [ATEMInput] = [],
+                streaming: Bool = false, recording: Bool = false, streamDurationSec: Int? = nil,
+                recordDurationSec: Int? = nil, asOfMs: Int64 = 0) {
+        self.model = model; self.programInput = programInput; self.previewInput = previewInput; self.inputs = inputs
+        self.streaming = streaming; self.recording = recording; self.streamDurationSec = streamDurationSec
+        self.recordDurationSec = recordDurationSec; self.asOfMs = asOfMs
+    }
+}
+
+public struct LightCue: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var name: String
+    public var subtitle: String?
+    public init(id: String, name: String, subtitle: String? = nil) {
+        self.id = id; self.name = name; self.subtitle = subtitle
+    }
+}
+
+public struct LightingState: Codable, Equatable, Sendable {
+    public var cues: [LightCue]
+    public var lastCueId: String?
+    public var lastSentMs: Int64?
+    public var confirmed: Bool
+    public init(cues: [LightCue] = [], lastCueId: String? = nil, lastSentMs: Int64? = nil, confirmed: Bool = false) {
+        self.cues = cues; self.lastCueId = lastCueId; self.lastSentMs = lastSentMs; self.confirmed = confirmed
+    }
+}
+
+public struct Peer: Codable, Equatable, Sendable, Identifiable {
+    public var clientId: String
+    public var name: String
+    public var role: String
+    public var online: Bool
+    public var id: String { clientId }
+    public init(clientId: String, name: String, role: String, online: Bool) {
+        self.clientId = clientId; self.name = name; self.role = role; self.online = online
+    }
+    private enum CodingKeys: String, CodingKey { case clientId, name, role, online }
+}
+
+public struct TalkTarget: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var name: String
+    public var detail: String?
+    public init(id: String, name: String, detail: String? = nil) {
+        self.id = id; self.name = name; self.detail = detail
+    }
+}
+
+public struct ListenMix: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var name: String
+    public init(id: String, name: String) { self.id = id; self.name = name }
+}
+
+public struct ClientConfig: Codable, Equatable, Sendable {
+    public var talkTargets: [TalkTarget]
+    public var listenMixes: [ListenMix]
+    public var pttMaxSec: Int
+    public var hbIntervalMs: Int
+    public var hbTimeoutMs: Int
+    public var talkbackArmed: Bool
+    public init(talkTargets: [TalkTarget] = [], listenMixes: [ListenMix] = [], pttMaxSec: Int = 30,
+                hbIntervalMs: Int = 250, hbTimeoutMs: Int = 750, talkbackArmed: Bool = false) {
+        self.talkTargets = talkTargets; self.listenMixes = listenMixes; self.pttMaxSec = pttMaxSec
+        self.hbIntervalMs = hbIntervalMs; self.hbTimeoutMs = hbTimeoutMs; self.talkbackArmed = talkbackArmed
+    }
+}
+
+public struct ListenState: Codable, Equatable, Sendable {
+    public var active: Bool
+    public var mixId: String?
+    public var sampleRate: Int
+    public var channels: Int
+    public var frameMs: Int
+    public init(active: Bool = false, mixId: String? = nil, sampleRate: Int = 48000, channels: Int = 2, frameMs: Int = 20) {
+        self.active = active; self.mixId = mixId; self.sampleRate = sampleRate; self.channels = channels; self.frameMs = frameMs
+    }
+}
+
+public struct ChatMessage: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var channelId: String
+    public var fromClientId: String
+    public var fromName: String
+    public var text: String
+    public var ts: Int64
+    public var clientMsgId: String?
+    public init(id: String, channelId: String, fromClientId: String, fromName: String, text: String, ts: Int64,
+                clientMsgId: String? = nil) {
+        self.id = id; self.channelId = channelId; self.fromClientId = fromClientId; self.fromName = fromName
+        self.text = text; self.ts = ts; self.clientMsgId = clientMsgId
+    }
+}
+
+public enum FlightKind: String, Codable, Equatable, Sendable { case moment, issue, auto }
+public enum FlightSource: String, Codable, Equatable, Sendable {
+    case producer, mixer, propresenter, atem, pco, lighting, talkback, system
+}
+
+public struct FlightEntry: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var ts: Int64
+    public var kind: FlightKind
+    public var source: FlightSource
+    public var text: String
+    public var author: String?
+    public init(id: String, ts: Int64, kind: FlightKind, source: FlightSource, text: String, author: String? = nil) {
+        self.id = id; self.ts = ts; self.kind = kind; self.source = source; self.text = text; self.author = author
+    }
+}
+
+public struct BoothSnapshot: Codable, Equatable, Sendable {
+    public var mixer: MixerState
+    public var pp: PPState
+    public var pco: PCOState
+    public var team: TeamState
+    public var atem: ATEMState
+    public var lighting: LightingState
+    public var links: [LinkStatus]
+    public var presence: [Peer]
+    public var ptt: PTTState
+    public init(mixer: MixerState = MixerState(), pp: PPState = PPState(), pco: PCOState = PCOState(),
+                team: TeamState = TeamState(), atem: ATEMState = ATEMState(), lighting: LightingState = LightingState(),
+                links: [LinkStatus] = [], presence: [Peer] = [], ptt: PTTState = PTTState()) {
+        self.mixer = mixer; self.pp = pp; self.pco = pco; self.team = team; self.atem = atem
+        self.lighting = lighting; self.links = links; self.presence = presence; self.ptt = ptt
+    }
+}
+
+public enum AlertLevel: String, Codable, Equatable, Sendable { case info, warn, critical }
+
+/// Current wall clock in Int64 epoch milliseconds (the wire time format).
+public func nowMs() -> Int64 { Int64((Date().timeIntervalSince1970 * 1000).rounded()) }
