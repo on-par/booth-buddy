@@ -29,6 +29,14 @@ public enum PTTUIState: Equatable, Sendable {
 
 public enum MicPermission: Equatable, Sendable { case undetermined, granted, denied }
 
+/// A command the Brain refused with confirm_required. Confirming resends it with confirmed:true and a fresh atMs.
+public struct PendingConfirm: Equatable, Sendable, Identifiable {
+    public var id: String
+    public var title: String
+    public var actionTitle: String
+    let message: ClientMessage
+}
+
 public struct AppAlert: Equatable, Sendable, Identifiable {
     public var id: String
     public var level: AlertLevel
@@ -75,6 +83,14 @@ public final class AppModel {
     public var alerts: [AppAlert] = []
     public var me: Peer
 
+    // MARK: Commands
+    /// Permission groups from welcome. nil = a Brain that predates permissions.
+    public var permissions: [String]?
+    /// Set when the Brain asks for a confirm; the root view shows the dialog.
+    public var pendingConfirm: PendingConfirm?
+    /// Plain-words result of the last refused command. Clears itself after a few seconds.
+    public var notice: String?
+
     /// True once a welcome has been received for the current Brain (keeps the UI up while reconnecting).
     var hasSession = false
 
@@ -94,6 +110,9 @@ public final class AppModel {
     @ObservationIgnored private var pendingExport: CheckedContinuation<URL?, Never>?
     @ObservationIgnored private var listenFormat: ListenState?
     @ObservationIgnored private var tickTimer: Timer?
+    /// Commands sent with an id and not acked yet, by id.
+    @ObservationIgnored private var inFlight: [String: ClientMessage] = [:]
+    @ObservationIgnored private var noticeToken = 0
     @ObservationIgnored private let log = Log("AppModel")
     @ObservationIgnored private let defaults = UserDefaults.standard
 
@@ -327,6 +346,9 @@ public final class AppModel {
         config = w.config
         meters = []
         ptt = w.snapshot.ptt
+        permissions = w.permissions
+        inFlight = [:]
+        pendingConfirm = nil
         clockOffsetMs = conn?.clockOffsetMs ?? (w.serverTimeMs - nowMs())
         connection = .connected(name: w.brainName)
         if selectedTargetId != "all", !config.talkTargets.contains(where: { $0.id == selectedTargetId }),
@@ -346,6 +368,9 @@ public final class AppModel {
     private func handleDisconnect(reason: String) {
         pttCtl?.connectionLost()
         stopListeningLocally()
+        // No offline queue: nothing sent before the drop is resent or confirmed later.
+        inFlight = [:]
+        pendingConfirm = nil
         if hasSession {
             banner = "Disconnected — talkback auto-muted by Booth Brain"
             connection = .connecting
@@ -361,7 +386,7 @@ public final class AppModel {
         case .welcome, .helloRejected, .pong:
             break
         case .ack(let a):
-            if !a.ok { appendAlert(AppAlert(level: .warn, text: a.error ?? "Command failed")) }
+            handleAck(a)
         case .mixerState(let s): snapshot.mixer = s
         case .mixerMeters(let s): meters = s.l
         case .ppState(let s): snapshot.pp = s
@@ -398,13 +423,101 @@ public final class AppModel {
             finishExport(d)
         case .alert(let a):
             appendAlert(AppAlert(level: a.level, text: a.text))
+        case .devicesState(let d): snapshot.devices = d.devices
+        case .mixerStrips, .mixerLevels:
+            // The phone shows mic channels from mixer.state only.
+            break
         case .unknown(let t):
             log.debug("ignored message type=\(t)")
-        default:
-            // contracts-v2 messages this build does not show yet (mixer.strips, mixer.levels, devices.state).
-            log.debug("ignored message type=\(m.type)")
         }
     }
+
+    // MARK: Acks
+
+    private func handleAck(_ a: Ack) {
+        let message = inFlight.removeValue(forKey: a.id)
+        if a.ok { return }   // includes "deduped"
+        let type = message?.type ?? "unknown"
+        log.info("command refused type=\(type) id=\(a.id.prefix(8)) code=\(a.code ?? "none")")
+        let code = a.code.flatMap(AckCode.init(rawValue:))
+        if code == .confirmRequired, let message {
+            guard confirmed(message) != nil else {
+                showNotice(a.error ?? "Confirm required")
+                return
+            }
+            pendingConfirm = confirmPrompt(for: message, reason: a.error)
+            return
+        }
+        showNotice(Self.plainText(code: code, type: type, error: a.error))
+    }
+
+    static func plainText(code: AckCode?, type: String, error: String?) -> String {
+        switch code {
+        case .notPermitted: return "Not allowed from this phone"
+        case .staleState: return "Changed on the Brain, try again"
+        case .staleCommand: return "Took too long to reach the Brain. Not sent, try again"
+        case .notArmed:
+            return type.hasPrefix("atem.") ? "Switcher control disarmed on the Brain" : "Not armed on the Brain"
+        case .notController: return "You are not the PCO Live controller. Take control first"
+        case .lockedTalkback: return "Talkback strip is controlled by Booth Brain"
+        case .unsupported: return "Not supported by this Booth Brain"
+        default: return error ?? "Command failed"
+        }
+    }
+
+    private func confirmPrompt(for message: ClientMessage, reason: String?) -> PendingConfirm {
+        let id = UUID().uuidString
+        switch message {
+        case .pcoControl, .pcoTakeControl:
+            return PendingConfirm(id: id, title: "\(reason ?? "Someone else controls PCO Live"). Take control?",
+                                  actionTitle: "Take control", message: message)
+        case .atemCut:
+            return PendingConfirm(id: id, title: "Cut preview to program?", actionTitle: "Cut", message: message)
+        default:
+            return PendingConfirm(id: id, title: reason ?? "Confirm on Booth Brain?", actionTitle: "Confirm", message: message)
+        }
+    }
+
+    /// The same command marked confirmed with a fresh Brain-clock atMs, or nil when it has no confirm field.
+    private func confirmed(_ m: ClientMessage) -> ClientMessage? {
+        let at = brainNowMs
+        switch m {
+        case .pcoControl(var c): c.confirmed = true; return .pcoControl(c)
+        case .pcoTakeControl: return .pcoControl(PCOControl(action: .take, confirmed: true))
+        case .atemCut(var c): c.confirmed = true; c.atMs = at; return .atemCut(c)
+        case .atemAuto(var c): c.confirmed = true; c.atMs = at; return .atemAuto(c)
+        case .atemSetProgram(var c): c.confirmed = true; c.atMs = at; return .atemSetProgram(c)
+        case .atemMacro(var c): c.confirmed = true; c.atMs = at; return .atemMacro(c)
+        case .atemStream(var c): c.confirmed = true; c.atMs = at; return .atemStream(c)
+        case .atemRecord(var c): c.confirmed = true; c.atMs = at; return .atemRecord(c)
+        case .mixerSetStrip(var c): c.confirmed = true; c.atMs = at; return .mixerSetStrip(c)
+        default: return nil
+        }
+    }
+
+    /// Takes the prompt itself: the dialog may clear `pendingConfirm` before its button action runs.
+    public func confirmPending(_ p: PendingConfirm) {
+        if pendingConfirm?.id == p.id { pendingConfirm = nil }
+        guard isConnected, let m = confirmed(p.message) else {
+            log.warn("confirm dropped type=\(p.message.type) connected=\(isConnected)")
+            return
+        }
+        send(m)
+    }
+
+    public func cancelPending() { pendingConfirm = nil }
+
+    private func showNotice(_ text: String) {
+        notice = text
+        noticeToken += 1
+        let token = noticeToken
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+            guard let self, self.noticeToken == token else { return }
+            self.notice = nil
+        }
+    }
+
+    public func dismissNotice() { notice = nil }
 
     private func appendAlert(_ alert: AppAlert) {
         alerts.append(alert)
@@ -499,23 +612,60 @@ public final class AppModel {
 
     // MARK: Actions
 
-    /// Sends a command with an id so the Brain acks it.
+    /// Permission group granted by the Brain. False on a Brain that sends no permissions.
+    public func can(_ group: String) -> Bool { permissions?.contains(group) == true }
+
+    /// Sends a command with an id so the Brain acks it. Dropped while disconnected (no offline queue).
     private func send(_ message: ClientMessage) {
-        conn?.send(message, id: UUID().uuidString)
+        guard isConnected else {
+            log.debug("send dropped type=\(message.type) reason=disconnected")
+            return
+        }
+        let id = UUID().uuidString
+        if inFlight.count > 64 { inFlight.removeAll() }
+        inFlight[id] = message
+        conn?.send(message, id: id)
     }
 
     public func toggleMute(channel: Int) {
         guard let ch = snapshot.mixer.channels.first(where: { $0.id == channel }) else { return }
         send(.mixerSetMute(SetMute(channel: channel, muted: !ch.muted)))
     }
-    public func advancePCO() { send(.pcoAdvance(PCOAdvance(direction: .next))) }
-    public func previousPCO() { send(.pcoAdvance(PCOAdvance(direction: .previous))) }
-    public func takePCOControl() { send(.pcoTakeControl) }
+    public func advancePCO() { advance(.next) }
+    public func previousPCO() { advance(.previous) }
+    private func advance(_ d: Direction) {
+        let expect = snapshot.pco.currentItemId ?? currentItem?.id
+        send(.pcoAdvance(PCOAdvance(direction: d, expectItemId: expect, atMs: brainNowMs)))
+    }
+    /// A Brain that sends controllerIsMe understands pco.control (and asks for a confirm when someone else controls).
+    public func takePCOControl() {
+        if snapshot.pco.controllerIsMe != nil {
+            send(.pcoControl(PCOControl(action: .take)))
+        } else {
+            send(.pcoTakeControl)
+        }
+    }
+    public func releasePCOControl() { send(.pcoControl(PCOControl(action: .release))) }
     public func triggerSlide(_ action: SlideAction) { send(.ppTrigger(PPTrigger(action: action))) }
     public func sendStageMessage(_ text: String) { send(.ppStageMessage(StageMessage(text: text))) }
     public func clearStageMessage() { send(.ppClearStageMessage) }
     public func triggerCue(_ id: String) { send(.lightingTrigger(LightingTrigger(cueId: id))) }
     public func nextCue() { send(.lightingNext) }
+    public func previousCue() { send(.lightingPrevious) }
+    public func timer(_ id: String, _ op: TimerOp) { send(.ppTimer(PPTimer(timerId: id, op: op))) }
+    public func setPreview(_ input: Int) { send(.atemSetPreview(ATEMSetPreview(input: input))) }
+    /// Sent only after the phone's own confirm dialog, so it carries confirmed:true.
+    public func cut() {
+        let a = snapshot.atem
+        send(.atemCut(ATEMTransition(expectProgram: a.programInput, expectPreview: a.previewInput,
+                                     confirmed: true, atMs: brainNowMs)))
+    }
+    /// Ends someone else's talkback. Never needs a confirm; it only ever closes.
+    public func killTalkback() { send(.pttKill) }
+    /// Someone other than this phone holds talkback (opening or open).
+    public var otherOnAir: Bool {
+        (ptt.state == .open || ptt.state == .opening) && ptt.holderClientId != nil && ptt.holderClientId != me.clientId
+    }
 
     public func setListen(_ on: Bool) {
         if on {
