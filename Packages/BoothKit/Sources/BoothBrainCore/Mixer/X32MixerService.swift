@@ -1,34 +1,67 @@
-// LANE B. X32/M32 mixer adapter: channel sync, /xremote echoes, meters at 10 Hz, mute/fader with read-back.
-// The talkback strip is never exposed here; it belongs to the talkback gate.
+// X32/M32 mixer adapter: paced strip sync, /xremote echoes, meters and levels at 10 Hz, strip writes through
+// X32WritePolicy with read-back. The talkback strip is read-only here; only the talkback gate writes it.
 import Foundation
 
-public final class X32MixerService: MixerService, @unchecked Sendable {
+public final class X32MixerService: MixerService, DebugRouteProvider, @unchecked Sendable {
     public let gate: TalkbackConsoleGate
     public var isOnline: Bool { client.isOnline }
 
+    private struct Key: Hashable { let kind: StripKind; let index: Int }
+    /// groupOn stores a mute group as on = not engaged, so `muted = !on` holds for every kind.
+    private enum Field { case name, on, groupOn, fader }
     private struct Strip {
         var name: String?
         var on: Bool?
         var fader: Double?
         var role: String?
     }
+    private struct Touch {
+        var lastSendMono: Int64 = 0
+        var pending: Double?
+        var scheduled = false
+        var generation = 0
+    }
+
+    static let syncBatch = 20
+    static let syncBatchGapMs = 50
+    static let touchGapMs: Int64 = 50
+    static let meterSilenceMs: Int64 = 3000
+    private static let kindOrder: [StripKind] = [.ch, .auxin, .bus, .dca, .main, .mutegroup]
 
     private let client: X32Client
     private let host: String
+    private let port: UInt16
     private let simulated: Bool
+    private let policy: X32WritePolicy
+    private let talkback: Key?
     private let stripChannel: Int?
     private let order: [Int]
+    private let keys: [Key]
+    private let fields: [String: (Key, Field)]
+    /// Never includes the talkback strip's mix/on or its LR/mono assigns: the gate reads those itself, and a reply to
+    /// our query could otherwise answer the gate's read-back with an older value.
+    private let syncAddresses: [String]
+    private let groupAddresses: [String]
     private let log = Log("X32Mixer")
     private let q = DispatchQueue(label: "booth.x32.mixer")
 
     // q-confined state.
     private weak var hub: BrainHub?
-    private var strips: [Int: Strip] = [:]
+    private var strips: [Key: Strip] = [:]
     private var synced: Set<String> = []
     private var lastPublished: MixerState?
+    private var lastStrips: [MixerStrip]?
     private var publishPending = false
     private var latestMeters: [Double]?
     private var lastMeterMono: Int64 = 0
+    private var latestLevels: [Double]?
+    private var lastLevelsMono: Int64 = 0
+    private var onlineSinceMono: Int64 = 0
+    private var lastHealth: (DeviceHealth, String)?
+    private var lastOkMs: Int64?
+    private var touches: [Key: Touch] = [:]
+    private var groupValues: [String: Int] = [:]
+    private var groupChecked = false
     private var meterTimer: DispatchSourceTimer?
     private var resyncTimer: DispatchSourceTimer?
     private var syncGeneration = 0
@@ -36,23 +69,83 @@ public final class X32MixerService: MixerService, @unchecked Sendable {
 
     public init(host: String, port: UInt16, config: BrainConfig, simulated: Bool) {
         self.host = host
+        self.port = port
         self.simulated = simulated
         let prefix = config.talkback.stripPrefix
-        var stripCh: Int?
-        if prefix.hasPrefix("/ch/") { stripCh = Int(prefix.dropFirst(4)) }
+        let pol = X32WritePolicy(talkbackStrip: prefix, allowMain: config.mixer.allowMain)
+        policy = pol
+        let tb = pol.talkback.map { Key(kind: $0.0, index: $0.1) }
+        talkback = tb
+        let stripCh = tb?.kind == .ch ? tb?.index : nil
         stripChannel = stripCh
         var seen = Set<Int>()
         var chans: [Int] = []
-        var initial: [Int: Strip] = [:]
+        var initial: [Key: Strip] = [:]
         for c in config.mixer.channels where (1...32).contains(c.ch) && c.ch != stripCh && seen.insert(c.ch).inserted {
             chans.append(c.ch)
-            initial[c.ch] = Strip(role: c.role)
+            initial[Key(kind: .ch, index: c.ch)] = Strip(role: c.role)
         }
         order = chans
         strips = initial
+
+        var ks: [Key] = []
+        var fs: [String: (Key, Field)] = [:]
+        var sync: [String] = []
+        for kind in Self.kindOrder {
+            guard let range = X32WritePolicy.ranges[kind] else { continue }
+            for i in range {
+                let k = Key(kind: kind, index: i)
+                ks.append(k)
+                let a = Self.readAddresses(k)
+                let locked = pol.isTalkback(kind, i)
+                if let n = a.name { fs[n] = (k, .name); sync.append(n) }
+                fs[a.on] = (k, kind == .mutegroup ? .groupOn : .on)
+                if !locked { sync.append(a.on) }
+                if let f = a.fader { fs[f] = (k, .fader); sync.append(f) }
+            }
+        }
+        keys = ks
+        fields = fs
+        syncAddresses = sync
+        groupAddresses = tb.map { [Self.base($0) + "/grp/dca", Self.base($0) + "/grp/mute"] } ?? []
+
         let cl = X32Client(host: host, port: port)
         client = cl
         gate = X32TalkbackGate(stripPrefix: prefix, client: cl)
+    }
+
+    // MARK: Addresses
+
+    private static func base(_ k: Key) -> String {
+        switch k.kind {
+        case .ch: return String(format: "/ch/%02d", k.index)
+        case .auxin: return String(format: "/auxin/%02d", k.index)
+        case .bus: return String(format: "/bus/%02d", k.index)
+        case .dca: return "/dca/\(k.index)"
+        case .main: return "/main/st"
+        case .mutegroup: return "/config/mute/\(k.index)"
+        }
+    }
+
+    /// Read addresses per strip. UNVERIFIED on a console: dca on/fader without /mix, /config/mute/N for mute groups.
+    private static func readAddresses(_ k: Key) -> (name: String?, on: String, fader: String?) {
+        let b = base(k)
+        switch k.kind {
+        case .ch, .auxin, .bus, .main: return (b + "/config/name", b + "/mix/on", b + "/mix/fader")
+        case .dca: return (b + "/config/name", b + "/on", b + "/fader")
+        case .mutegroup: return (nil, b, nil)
+        }
+    }
+
+    private static func defaultName(_ k: Key) -> String {
+        switch k.kind {
+        case .ch: return String(format: "Ch %02d", k.index)
+        case .auxin: return String(format: "Aux %02d", k.index)
+        case .bus: return String(format: "Bus %02d", k.index)
+        case .dca: return "DCA \(k.index)"
+        case .main: return "Main LR"
+        case .mutegroup: return "Mute \(k.index)"
+        }
     }
 
     // MARK: MixerService
@@ -69,7 +162,7 @@ public final class X32MixerService: MixerService, @unchecked Sendable {
 
             let mt = DispatchSource.makeTimerSource(queue: q)
             mt.schedule(deadline: .now() + .milliseconds(100), repeating: .milliseconds(100), leeway: .milliseconds(10))
-            mt.setEventHandler { [weak self] in self?.publishMeters() }
+            mt.setEventHandler { [weak self] in self?.tick() }
             meterTimer = mt
             mt.resume()
 
@@ -91,40 +184,159 @@ public final class X32MixerService: MixerService, @unchecked Sendable {
             meterTimer?.cancel(); meterTimer = nil
             resyncTimer?.cancel(); resyncTimer = nil
             syncGeneration += 1
+            touches.removeAll()
         }
         client.stop()
     }
 
     public func setMute(channel: Int, muted: Bool) async throws {
-        let addr = try mixAddress(channel, "on")
-        client.set(addr, .int(muted ? 0 : 1))
-        guard let v = await client.query(addr), let d = v.doubleValue, (d >= 0.5) == !muted else {
-            log.warn("mute not confirmed ch=\(channel)")
+        try checkLegacy(channel)
+        try await writeMute(Key(kind: .ch, index: channel), muted)
+    }
+
+    public func setFader(channel: Int, value: Double) async throws {
+        try checkLegacy(channel)
+        try await writeFader(Key(kind: .ch, index: channel), value)
+    }
+
+    public func setStrip(_ c: SetStrip) async throws {
+        let k = Key(kind: c.kind, index: c.index)
+        if policy.isTalkback(c.kind, c.index) { throw lockedError(k) }
+        guard X32WritePolicy.ranges[c.kind]?.contains(c.index) == true else {
+            log.info("setStrip refused reason=out_of_range kind=\(c.kind.rawValue) index=\(c.index)")
+            throw ServiceError("No \(c.kind.rawValue) \(c.index) on this console")
+        }
+        if c.kind == .main && !policy.allowMain {
+            throw ServiceError("Main LR control is disarmed (mixer.allowMain)", code: .notArmed)
+        }
+        guard c.muted != nil || c.fader != nil else { throw ServiceError("Nothing to change") }
+        if c.fader != nil && c.kind == .mutegroup { throw ServiceError("Mute groups have no fader") }
+        if let f = c.fader {
+            if c.touch == true { try touch(k, f) } else { try await writeFader(k, f) }
+        }
+        if let m = c.muted { try await writeMute(k, m) }
+    }
+
+    // MARK: Writes
+
+    private func checkLegacy(_ channel: Int) throws {
+        if let s = stripChannel, channel == s { throw lockedError(Key(kind: .ch, index: channel)) }
+        guard order.contains(channel) else { throw ServiceError("Unknown channel \(channel)") }
+    }
+
+    private func lockedError(_ k: Key) -> ServiceError {
+        log.warn("write refused reason=talkback kind=\(k.kind.rawValue) index=\(k.index)")
+        return ServiceError("Talkback strip is controlled by Booth Brain", code: .lockedTalkback)
+    }
+
+    /// The only place this service sends a set to the console.
+    private func send(_ address: String, _ arg: OSCArgument) throws {
+        try checkWritable(address)
+        client.set(address, arg)
+    }
+
+    private func checkWritable(_ address: String) throws {
+        switch policy.check(address) {
+        case .allow:
+            return
+        case .talkback:
+            log.warn("write refused reason=talkback address=\(address)")
+            throw ServiceError("Talkback strip is controlled by Booth Brain", code: .lockedTalkback)
+        case .deny(let why):
+            log.warn("write refused reason=\(why) address=\(address)")
+            throw ServiceError("That console control is not writable (\(why))")
+        }
+    }
+
+    private func address(_ k: Key, _ leaf: X32WritePolicy.Leaf) throws -> String {
+        guard let a = X32WritePolicy.address(k.kind, k.index, leaf) else { throw ServiceError("No such control") }
+        return a
+    }
+
+    private func writeMute(_ k: Key, _ muted: Bool) async throws {
+        let addr = try address(k, .on)
+        let want = k.kind == .mutegroup ? (muted ? 1 : 0) : (muted ? 0 : 1)
+        try send(addr, .int(Int32(want)))
+        guard let v = await readBack(addr, { Int($0.rounded()) == want }) else {
+            log.warn("mute not confirmed kind=\(k.kind.rawValue) index=\(k.index)")
             throw ServiceError("Console did not confirm the mute change")
         }
         q.async { [self] in apply(OSCMessage(addr, [v])) }
     }
 
-    public func setFader(channel: Int, value: Double) async throws {
-        let addr = try mixAddress(channel, "fader")
+    /// Release / legacy fader write: cancels any pending touch value, sends the final value, reads it back.
+    private func writeFader(_ k: Key, _ value: Double) async throws {
+        guard value.isFinite else { throw ServiceError("Bad fader value") }
+        let addr = try address(k, .fader)
         let target = min(1, max(0, value))
-        client.set(addr, .float(Float(target)))
-        guard let v = await client.query(addr), let d = v.doubleValue, abs(d - target) < 0.02 else {
-            log.warn("fader not confirmed ch=\(channel)")
+        q.sync {
+            var t = touches[k] ?? Touch()
+            t.generation += 1; t.pending = nil; t.scheduled = false; t.lastSendMono = MonotonicClock.nowMs()
+            touches[k] = t
+        }
+        try send(addr, .float(Float(target)))
+        guard let v = await readBack(addr, { abs($0 - target) < 0.02 }) else {
+            log.warn("fader not confirmed kind=\(k.kind.rawValue) index=\(k.index)")
             throw ServiceError("Console did not confirm the fader change")
         }
         q.async { [self] in apply(OSCMessage(addr, [v])) }
     }
 
-    // MARK: Validation
-
-    private func mixAddress(_ channel: Int, _ leaf: String) throws -> String {
-        if let s = stripChannel, channel == s { throw ServiceError("Talkback strip is controlled by Booth Brain") }
-        guard order.contains(channel) else { throw ServiceError("Unknown channel \(channel)") }
-        return String(format: "/ch/%02d/mix/%@", channel, leaf)
+    /// Two tries: a reply to an earlier sync query can arrive first and carry the value from before the write.
+    private func readBack(_ addr: String, _ ok: (Double) -> Bool) async -> OSCArgument? {
+        for attempt in 1...2 {
+            if let v = await client.query(addr), let d = v.doubleValue, ok(d) { return v }
+            if attempt == 1 { log.debug("read-back mismatch address=\(addr); asking again") }
+        }
+        return nil
     }
 
-    // MARK: Link + sync (q)
+    /// Fader drag: at most one send per strip every 50 ms, latest value wins, no read-back.
+    private func touch(_ k: Key, _ value: Double) throws {
+        guard value.isFinite else { throw ServiceError("Bad fader value") }
+        let addr = try address(k, .fader)
+        try checkWritable(addr)
+        let target = min(1, max(0, value))
+        q.sync {
+            var t = touches[k] ?? Touch()
+            t.pending = target
+            touches[k] = t
+            if !t.scheduled { flushTouch(k, addr) }
+        }
+    }
+
+    private func flushTouch(_ k: Key, _ addr: String) {
+        guard var t = touches[k], let v = t.pending else { return }
+        let now = MonotonicClock.nowMs()
+        let wait = Self.touchGapMs - (now - t.lastSendMono)
+        if wait > 0 {
+            t.scheduled = true
+            touches[k] = t
+            let gen = t.generation
+            q.asyncAfter(deadline: .now() + .milliseconds(Int(wait))) { [weak self] in
+                guard let self, var t = self.touches[k], t.generation == gen else { return }
+                t.scheduled = false
+                self.touches[k] = t
+                self.flushTouch(k, addr)
+            }
+            return
+        }
+        t.pending = nil
+        t.lastSendMono = now
+        touches[k] = t
+        do {
+            try send(addr, .float(Float(v)))
+        } catch {
+            log.warn("touch send refused kind=\(k.kind.rawValue) index=\(k.index) code=\(errorCode(error))")
+            return
+        }
+        var s = strips[k] ?? Strip()
+        s.fader = v
+        strips[k] = s
+        schedulePublish()
+    }
+
+    // MARK: Link, health, sync (q)
 
     private func publishLink(online: Bool) {
         let status: LinkStatus
@@ -137,7 +349,32 @@ public final class X32MixerService: MixerService, @unchecked Sendable {
     private func onlineChanged(_ online: Bool) {
         guard started else { return }
         publishLink(online: online)
-        if online { beginSync() }
+        if online { onlineSinceMono = MonotonicClock.nowMs(); beginSync() }
+        updateHealth()
+    }
+
+    /// Online but silent meters usually means the console already serves four /xremote clients.
+    private func updateHealth() {
+        let now = MonotonicClock.nowMs()
+        let health: DeviceHealth
+        let detail: String
+        if !client.isOnline {
+            health = .offline
+            detail = simulated ? "X32 simulator not responding" : "No response from \(host)"
+        } else if now - max(onlineSinceMono, lastMeterMono) > Self.meterSilenceMs {
+            health = .degraded
+            detail = "Console answers but sends no meters or updates. It may already have 4 remote clients "
+                + "(X32 /xremote limit): close another mixing app and it recovers by itself."
+        } else {
+            health = .ok
+            detail = simulated ? "X32 simulator" : host
+        }
+        if let l = lastHealth, l.0 == health, l.1 == detail { return }
+        if lastHealth?.0 != health { log.info("mixer health \(health.rawValue)") }
+        lastHealth = (health, detail)
+        if health == .ok { lastOkMs = nowMs() }
+        hub?.publish(device: DeviceStatus(id: "mixer", mode: simulated ? .sim : .live, state: health,
+                                          endpoint: "\(host):\(port)", detail: detail, lastOkMs: lastOkMs))
     }
 
     private func beginSync() {
@@ -148,46 +385,88 @@ public final class X32MixerService: MixerService, @unchecked Sendable {
 
     private func syncRound(generation: Int, attempt: Int) {
         guard started, generation == syncGeneration else { return }
-        var missing = 0
-        for ch in order {
-            for leaf in ["config/name", "mix/on", "mix/fader"] {
-                let a = String(format: "/ch/%02d/%@", ch, leaf)
-                if !synced.contains(a) { client.sendQuery(a); missing += 1 }
+        var missing = syncAddresses.filter { !synced.contains($0) }
+        if !groupChecked { missing += groupAddresses.filter { groupValues[$0] == nil } }
+        if missing.isEmpty { return }
+        if attempt >= 6 { log.warn("sync incomplete missing=\(missing.count)"); return }
+        sendBatch(missing, from: 0, generation: generation, attempt: attempt)
+    }
+
+    /// At most `syncBatch` queries per `syncBatchGapMs`, never one burst.
+    private func sendBatch(_ addrs: [String], from: Int, generation: Int, attempt: Int) {
+        guard started, generation == syncGeneration else { return }
+        let end = min(from + Self.syncBatch, addrs.count)
+        for a in addrs[from..<end] { client.sendQuery(a) }
+        if end < addrs.count {
+            q.asyncAfter(deadline: .now() + .milliseconds(Self.syncBatchGapMs)) { [weak self] in
+                self?.sendBatch(addrs, from: end, generation: generation, attempt: attempt)
+            }
+        } else {
+            q.asyncAfter(deadline: .now() + .milliseconds(300)) { [weak self] in
+                self?.syncRound(generation: generation, attempt: attempt + 1)
             }
         }
-        if missing == 0 { return }
-        if attempt >= 6 { log.warn("sync incomplete missing=\(missing)"); return }
-        q.asyncAfter(deadline: .now() + .milliseconds(300)) { [weak self] in
-            self?.syncRound(generation: generation, attempt: attempt + 1)
-        }
+    }
+
+    /// Boot check: the talkback strip in a DCA or mute group can be moved by that group. Warn once per start.
+    /// UNVERIFIED on a console: grp/dca and grp/mute read as int bitmasks, bit 0 = group 1.
+    private func checkGroups() {
+        guard !groupChecked, let tb = talkback, groupAddresses.count == 2,
+              let dcaMask = groupValues[groupAddresses[0]], let muteMask = groupValues[groupAddresses[1]] else { return }
+        groupChecked = true
+        let dcas = (0..<8).filter { dcaMask & (1 << $0) != 0 }.map { "DCA \($0 + 1)" }
+        let mutes = (0..<6).filter { muteMask & (1 << $0) != 0 }.map { "mute group \($0 + 1)" }
+        let groups = dcas + mutes
+        let strip = "\(tb.kind.rawValue)/\(tb.index)"
+        guard !groups.isEmpty else { log.info("talkback strip group check ok strip=\(strip)"); return }
+        log.warn("talkback strip in groups strip=\(strip) dcaMask=\(dcaMask) muteMask=\(muteMask)")
+        hub?.alert(.warn, "Talkback strip \(Self.defaultName(tb)) is assigned to \(groups.joined(separator: ", ")). "
+            + "That group can change it from the console. Remove the assignment on the console.")
     }
 
     // MARK: Incoming (q)
 
     private func apply(_ msg: OSCMessage) {
-        if msg.address == "/meters/1" {
-            if case .blob(let d)? = msg.arguments.first, let m = X32MixerService.parseMeters(d) {
+        switch msg.address {
+        case "/meters/1":
+            if case .blob(let d)? = msg.arguments.first, let m = Self.parseBlob(d, max: 32) {
                 latestMeters = m
                 lastMeterMono = MonotonicClock.nowMs()
             }
             return
-        }
-        let p = msg.address.split(separator: "/", omittingEmptySubsequences: true)
-        guard p.count >= 4, p[0] == "ch", let ch = Int(p[1]), var s = strips[ch], let arg = msg.arguments.first else { return }
-        switch (p[2], p[3]) {
-        case ("config", "name"):
-            guard let n = arg.stringValue else { return }
-            s.name = n
-        case ("mix", "on"):
-            guard let d = arg.doubleValue else { return }
-            s.on = d >= 0.5
-        case ("mix", "fader"):
-            guard let d = arg.doubleValue else { return }
-            s.fader = min(1, max(0, d))
+        case "/meters/2":
+            if case .blob(let d)? = msg.arguments.first, let m = Self.parseBlob(d, max: 64) {
+                latestLevels = m
+                lastLevelsMono = MonotonicClock.nowMs()
+            }
+            return
         default:
+            break
+        }
+        guard let arg = msg.arguments.first else { return }
+        if groupAddresses.contains(msg.address) {
+            guard let d = arg.doubleValue else { return }
+            groupValues[msg.address] = Int(d)
+            checkGroups()
             return
         }
-        strips[ch] = s
+        guard let (k, field) = fields[msg.address] else { return }
+        var s = strips[k] ?? Strip()
+        switch field {
+        case .name:
+            guard let n = arg.stringValue else { return }
+            s.name = n
+        case .on:
+            guard let d = arg.doubleValue else { return }
+            s.on = d >= 0.5
+        case .groupOn:
+            guard let d = arg.doubleValue else { return }
+            s.on = d < 0.5
+        case .fader:
+            guard let d = arg.doubleValue else { return }
+            s.fader = min(1, max(0, d))
+        }
+        strips[k] = s
         synced.insert(msg.address)
         schedulePublish()
     }
@@ -199,35 +478,77 @@ public final class X32MixerService: MixerService, @unchecked Sendable {
             guard let self else { return }
             self.publishPending = false
             let state = MixerState(channels: self.order.map { ch in
-                let s = self.strips[ch] ?? Strip()
+                let s = self.strips[Key(kind: .ch, index: ch)] ?? Strip()
                 let name = (s.name?.isEmpty == false) ? s.name! : String(format: "Ch %02d", ch)
                 return MixerChannel(id: ch, name: name, role: s.role, muted: !(s.on ?? false), fader: s.fader ?? 0)
             })
-            guard state != self.lastPublished else { return }
-            self.lastPublished = state
-            self.hub?.publish(mixer: state)
+            if state != self.lastPublished {
+                self.lastPublished = state
+                self.hub?.publish(mixer: state)
+            }
+            let list = self.keys.map { k -> MixerStrip in
+                let s = self.strips[k] ?? Strip()
+                let name = (s.name?.isEmpty == false) ? s.name! : Self.defaultName(k)
+                let locked = self.policy.isTalkback(k.kind, k.index) || (k.kind == .main && !self.policy.allowMain)
+                return MixerStrip(kind: k.kind, index: k.index, name: name, muted: !(s.on ?? false), fader: s.fader ?? 0,
+                                  locked: locked ? true : nil)
+            }
+            if list != self.lastStrips {
+                self.lastStrips = list
+                self.hub?.publish(strips: list)
+            }
         }
     }
 
-    private func publishMeters() {
-        guard let m = latestMeters, MonotonicClock.nowMs() - lastMeterMono < 1000, client.isOnline else { return }
-        hub?.publish(meters: order.map { $0 - 1 < m.count ? m[$0 - 1] : 0 })
+    private func tick() {
+        let now = MonotonicClock.nowMs()
+        let online = client.isOnline
+        let metersFresh = latestMeters != nil && now - lastMeterMono < 1000
+        let levelsFresh = latestLevels != nil && now - lastLevelsMono < 1000
+        if online, metersFresh, let m = latestMeters {
+            hub?.publish(meters: order.map { $0 - 1 < m.count ? m[$0 - 1] : 0 })
+        }
+        if online, metersFresh || levelsFresh {
+            let (bus, main) = levelsFresh ? Self.splitLevels(latestLevels ?? []) : ([], [])
+            hub?.publish(levels: MixerLevels(ch: metersFresh ? latestMeters ?? [] : [], bus: bus, main: main))
+        }
+        updateHealth()
     }
 
-    /// /meters/1 blob (length prefix already stripped by OSCMessage.decode): int32 LE count, float32 LE values.
-    /// Returns the first 32 values normalised with clamp((20*log10(v)+60)/60, 0, 1).
-    static func parseMeters(_ blob: Data) -> [Double]? {
+    // MARK: Meter blobs
+
+    /// Meter blob (length prefix already stripped by OSCMessage.decode): int32 LE count, float32 LE values.
+    /// Returns at most `max` values normalised with clamp((20*log10(v)+60)/60, 0, 1). Short blobs decode what is there.
+    static func parseBlob(_ blob: Data, max limit: Int) -> [Double]? {
         let b = [UInt8](blob)
         guard b.count >= 4 else { return nil }
         func u32(_ i: Int) -> UInt32 {
             UInt32(b[i]) | UInt32(b[i + 1]) << 8 | UInt32(b[i + 2]) << 16 | UInt32(b[i + 3]) << 24
         }
-        let count = min(Int(u32(0)), (b.count - 4) / 4, 32)
+        let count = min(Int(u32(0)), (b.count - 4) / 4, limit)
         guard count > 0 else { return nil }
         return (0..<count).map { i in
             let v = Double(Float(bitPattern: u32(4 + i * 4)))
             guard v.isFinite, v > 0 else { return 0 }
             return min(1, max(0, (20 * log10(v) + 60) / 60))
+        }
+    }
+
+    /// /meters/2 layout. UNVERIFIED on a console: bus 1-16, matrix 1-6, main L, main R, mono, then gain reduction.
+    /// Decoded by count: anything the blob does not carry stays empty.
+    static func splitLevels(_ v: [Double]) -> (bus: [Double], main: [Double]) {
+        let bus = Array(v.prefix(16))
+        let main = v.count >= 24 ? Array(v[22..<24]) : []
+        return (bus, main)
+    }
+
+    // MARK: Debug routes (sim mode only; registered by BrainRuntime)
+
+    public func registerDebugRoutes(_ server: MiniHTTPServer) {
+        server.route("POST", "/debug/mixer/resync") { [weak self] _ in
+            guard let self else { return .notFound }
+            self.q.async { if self.client.isOnline { self.beginSync() } }
+            return DebugRoutes.jsonObject(["ok": true])
         }
     }
 }

@@ -116,6 +116,8 @@ public final class X32Client: @unchecked Sendable {
         lastRemoteMono = now
         udp.send(OSCMessage("/xremote").encoded())
         udp.send(OSCMessage("/meters", [.string("/meters/1")]).encoded())
+        // Bus / matrix / main levels. UNVERIFIED on a console: block number and layout (see X32MixerService.parseLevels).
+        udp.send(OSCMessage("/meters", [.string("/meters/2")]).encoded())
     }
 
     private func sendInfo(_ now: Int64) {
