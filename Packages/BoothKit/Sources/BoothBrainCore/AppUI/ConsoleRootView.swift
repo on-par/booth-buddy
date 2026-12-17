@@ -104,10 +104,12 @@ public struct ConsoleRootView: View {
             VStack(spacing: 0) {
                 StatusBar(store: store)
                 Divider()
+                // The Host's Devices tab stays usable while its runtime is down, so a failed Apply can be fixed.
+                let usable = store.isConnected || (tab == .devices && store.isLocalHost)
                 panel(tab, store)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .opacity(store.isConnected ? 1 : 0.45)
-                    .disabled(!store.isConnected)
+                    .opacity(usable ? 1 : 0.45)
+                    .disabled(!usable)
             }
             .overlay(alignment: .topTrailing) { AlertsOverlay(store: store) }
         }
