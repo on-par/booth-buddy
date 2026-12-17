@@ -20,6 +20,25 @@ public final class SecretStore: @unchecked Sendable {
         return a && s
     }
 
+    /// True when both values are available (Keychain or env). Never exposes them.
+    public var isStored: Bool { appId != nil && secret != nil }
+    /// True when the env vars supply the credentials (Remove cannot clear those).
+    public var fromEnvironment: Bool { envValue("PCO_APP_ID") != nil && envValue("PCO_SECRET") != nil }
+
+    /// Deletes both Keychain items. A missing item counts as removed.
+    @discardableResult
+    public func remove() -> Bool {
+        var ok = true
+        for account in [Self.appIdAccount, Self.secretAccount] {
+            let st = SecItemDelete(baseQuery(account) as CFDictionary)
+            if st != errSecSuccess && st != errSecItemNotFound {
+                log.warn("keychain delete failed account=\(account) status=\(st)")
+                ok = false
+            }
+        }
+        return ok
+    }
+
     private func envValue(_ key: String) -> String? {
         guard let v = ProcessInfo.processInfo.environment[key]?.trimmingCharacters(in: .whitespacesAndNewlines),
               !v.isEmpty else { return nil }
