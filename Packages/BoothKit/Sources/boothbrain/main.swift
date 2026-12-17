@@ -1,10 +1,12 @@
-// CLI: boothbrain [--sim] [--code 000000] [--port 7777] [--http-port 7778] [--ptt-max 30] [--config path] [--verbose]
+// CLI: boothbrain [--sim] [--code 000000] [--port 7777] [--http-port 7778] [--ptt-max 30] [--config path]
+//                 [--sim-port-base 20000] [--allow-second-host] [--verbose]
 import Foundation
 import BoothBrainCore
 
 func usage() -> Never {
     FileHandle.standardError.write(Data("""
-    usage: boothbrain [--sim] [--code <6 digits>] [--port <n>] [--http-port <n>] [--ptt-max <sec>] [--config <path>] [--verbose]
+    usage: boothbrain [--sim] [--code <6 digits>] [--port <n>] [--http-port <n>] [--ptt-max <sec>] [--config <path>]
+                      [--sim-port-base <n>] [--allow-second-host] [--verbose]
 
     """.utf8))
     exit(2)
@@ -31,6 +33,8 @@ while !args.isEmpty {
     case "--http-port": options.httpPort = intValue()
     case "--ptt-max": options.pttMaxSec = intValue()
     case "--config": options.configPath = value()
+    case "--sim-port-base": options.simPortBase = intValue()
+    case "--allow-second-host": options.allowSecondHost = true
     case "--verbose": Log.stderrLevel = .debug
     case "-h", "--help": usage()
     default: usage()

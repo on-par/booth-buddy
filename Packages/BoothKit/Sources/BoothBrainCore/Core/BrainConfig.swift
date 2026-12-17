@@ -1,5 +1,5 @@
 // Brain configuration: ~/Library/Application Support/BoothBrain/config.json (outside the repo).
-// Every key is optional when decoding; missing keys take the defaults below. FROZEN at contracts-v1.
+// Every key is optional when decoding; missing keys take the defaults below. contracts-v2 keys are additive.
 import Foundation
 import BoothProtocol
 import BoothSupport
@@ -42,10 +42,15 @@ public struct BrainConfig: Codable, Equatable, Sendable {
             .init(ch: 1, role: "Lapel"), .init(ch: 3, role: "Vocal"), .init(ch: 5, role: "Keys"), .init(ch: 7),
             .init(ch: 9, role: "Guitar"), .init(ch: 11, role: "DI"), .init(ch: 13, role: "Drums"), .init(ch: 15, role: "Media"),
         ]
+        /// sim | live | off. nil = derived from `sim.mixer`.
+        public var mode: DeviceMode?
+        /// Main LR / mono writes ship disarmed (I10).
+        public var allowMain = false
         public init() {}
         public init(from d: Decoder) throws {
             let c = try d.container(keyedBy: CodingKeys.self); let z = Mixer()
             host = c.v(.host, z.host); port = c.v(.port, z.port); channels = c.v(.channels, z.channels)
+            mode = c.v(.mode, nil as DeviceMode?); allowMain = c.v(.allowMain, z.allowMain)
         }
     }
 
@@ -116,20 +121,23 @@ public struct BrainConfig: Codable, Equatable, Sendable {
     public struct ProPresenter: Codable, Equatable, Sendable {
         public var host = "192.0.2.20"
         public var port = 50001
+        public var mode: DeviceMode?
         public init() {}
         public init(from d: Decoder) throws {
             let c = try d.container(keyedBy: CodingKeys.self); let z = ProPresenter()
-            host = c.v(.host, z.host); port = c.v(.port, z.port)
+            host = c.v(.host, z.host); port = c.v(.port, z.port); mode = c.v(.mode, nil as DeviceMode?)
         }
     }
 
     public struct PCO: Codable, Equatable, Sendable {
         public var serviceTypeId: String?
         public var planId: String?
+        public var mode: DeviceMode?
         public init() {}
         public init(from d: Decoder) throws {
             let c = try d.container(keyedBy: CodingKeys.self)
             serviceTypeId = c.v(.serviceTypeId, nil as String?); planId = c.v(.planId, nil as String?)
+            mode = c.v(.mode, nil as DeviceMode?)
         }
     }
 
@@ -138,10 +146,12 @@ public struct BrainConfig: Codable, Equatable, Sendable {
     public struct ATEM: Codable, Equatable, Sendable {
         public var host = "192.0.2.30"
         public var mode: ATEMMode = .native
+        /// Live switcher writes ship disarmed (I10). The simulator is always armed.
+        public var controlArmed = false
         public init() {}
         public init(from d: Decoder) throws {
             let c = try d.container(keyedBy: CodingKeys.self); let z = ATEM()
-            host = c.v(.host, z.host); mode = c.v(.mode, z.mode)
+            host = c.v(.host, z.host); mode = c.v(.mode, z.mode); controlArmed = c.v(.controlArmed, z.controlArmed)
         }
     }
 
@@ -149,10 +159,54 @@ public struct BrainConfig: Codable, Equatable, Sendable {
         public var id: String
         public var name: String
         public var subtitle: String?
+        /// Raw OSC address override. Empty = built from the preset (`page` + `cue`).
         public var address: String
         public var args: [Double]?
-        public init(id: String, name: String, subtitle: String? = nil, address: String, args: [Double]? = nil) {
+        // contracts-v2 (optional)
+        /// Lightkey page and cue name for the preset address /live/{page}/cue/{cue}/activate.
+        public var page: String?
+        public var cue: String?
+        /// "osc" (default) or "midi". Exactly one transport per cue.
+        public var transport: String?
+        public var midiChannel: Int?
+        public var midiNote: Int?
+        /// Allows a MIDI note inside the ProPresenter-reserved ranges.
+        public var shareWithProPresenter: Bool?
+        public init(id: String, name: String, subtitle: String? = nil, address: String, args: [Double]? = nil,
+                    page: String? = nil, cue: String? = nil, transport: String? = nil, midiChannel: Int? = nil,
+                    midiNote: Int? = nil, shareWithProPresenter: Bool? = nil) {
             self.id = id; self.name = name; self.subtitle = subtitle; self.address = address; self.args = args
+            self.page = page; self.cue = cue; self.transport = transport; self.midiChannel = midiChannel
+            self.midiNote = midiNote; self.shareWithProPresenter = shareWithProPresenter
+        }
+        public init(from d: Decoder) throws {
+            let c = try d.container(keyedBy: CodingKeys.self)
+            id = try c.decode(String.self, forKey: .id); name = try c.decode(String.self, forKey: .name)
+            subtitle = c.v(.subtitle, nil as String?); address = c.v(.address, ""); args = c.v(.args, nil as [Double]?)
+            page = c.v(.page, nil as String?); cue = c.v(.cue, nil as String?); transport = c.v(.transport, nil as String?)
+            midiChannel = c.v(.midiChannel, nil as Int?); midiNote = c.v(.midiNote, nil as Int?)
+            shareWithProPresenter = c.v(.shareWithProPresenter, nil as Bool?)
+        }
+    }
+
+    /// Optional send-only CoreMIDI output for lighting cues. Off by default; never automated.
+    public struct LightingMIDI: Codable, Equatable, Sendable {
+        public var enabled = false
+        /// Display name of the ONE destination endpoint.
+        public var destination: String?
+        /// 1-16. Default 16 so ProPresenter's MIDI cues keep their channels.
+        public var channel = 16
+        /// Channels / notes ProPresenter uses. A cue there is refused (midi_collision) unless shareWithProPresenter.
+        public var reservedChannels: [Int] = []
+        public var reservedNotes: [Int] = []
+        /// Optional observe-only input. Never forwarded.
+        public var monitorSource: String?
+        public init() {}
+        public init(from d: Decoder) throws {
+            let c = try d.container(keyedBy: CodingKeys.self); let z = LightingMIDI()
+            enabled = c.v(.enabled, z.enabled); destination = c.v(.destination, nil as String?)
+            channel = c.v(.channel, z.channel); reservedChannels = c.v(.reservedChannels, z.reservedChannels)
+            reservedNotes = c.v(.reservedNotes, z.reservedNotes); monitorSource = c.v(.monitorSource, nil as String?)
         }
     }
 
@@ -166,12 +220,22 @@ public struct BrainConfig: Codable, Equatable, Sendable {
             .init(id: "response", name: "Response", subtitle: "Low blue", address: "/live/Main/cue/Response/activate"),
             .init(id: "dismissal", name: "Dismissal", subtitle: "House full", address: "/live/Main/cue/Dismissal/activate"),
         ]
-        public var nextAddress: String? = "/live/nextCue"
+        /// Unset by default: Lightkey's next/previous addresses must be confirmed on site.
+        public var nextAddress: String?
+        public var previousAddress: String?
+        public var mode: DeviceMode?
+        /// "lightkey" (address /live/{page}/cue/{cue}/activate) or "raw" (cue.address only).
+        public var preset = "lightkey"
+        /// Default Lightkey page for preset cues.
+        public var page = "Main"
+        public var midi = LightingMIDI()
         public init() {}
         public init(from d: Decoder) throws {
             let c = try d.container(keyedBy: CodingKeys.self); let z = Lighting()
             host = c.v(.host, z.host); port = c.v(.port, z.port); cues = c.v(.cues, z.cues)
-            nextAddress = c.v(.nextAddress, z.nextAddress)
+            nextAddress = c.v(.nextAddress, z.nextAddress); previousAddress = c.v(.previousAddress, z.previousAddress)
+            mode = c.v(.mode, nil as DeviceMode?); preset = c.v(.preset, z.preset); page = c.v(.page, z.page)
+            midi = c.v(.midi, z.midi)
         }
     }
 
@@ -189,6 +253,28 @@ public struct BrainConfig: Codable, Equatable, Sendable {
     public var atem = ATEM()
     public var lighting = Lighting()
 
+    // contracts-v2 (all optional)
+    public enum AudioMode: String, Codable, Equatable, Sendable { case off, sim, device }
+    public struct Audio: Codable, Equatable, Sendable {
+        /// off = control-only Host (listen off, talkback refused); sim = tone source; device = real devices only
+        /// (never the system default). nil = derived from `sim.audio`.
+        public var mode: AudioMode?
+        public init() {}
+        public init(from d: Decoder) throws {
+            let c = try d.container(keyedBy: CodingKeys.self)
+            mode = c.v(.mode, nil as AudioMode?)
+        }
+    }
+    /// "host" (owns devices) or "remote" (console client of a Host). The app's -bbRole launch arg wins.
+    public var role = "host"
+    /// Stable Host id for Bonjour TXT and welcome. Generated per run when unset.
+    public var hostId: String?
+    public var audio = Audio()
+    /// Hello.role -> permission groups. Missing roles use the built-in defaults; unknown roles act as producer.
+    public var permissions: [String: [String]]?
+    /// Loopback simulator ports are derived from this base (X32 +23, ProPresenter +1, lighting +600, ATEM +910).
+    public var simPortBase = 20000
+
     public init() {}
 
     public init(from d: Decoder) throws {
@@ -198,17 +284,56 @@ public struct BrainConfig: Codable, Equatable, Sendable {
         talkback = c.v(.talkback, z.talkback); listen = c.v(.listen, z.listen)
         propresenter = c.v(.propresenter, z.propresenter); pco = c.v(.pco, z.pco); atem = c.v(.atem, z.atem)
         lighting = c.v(.lighting, z.lighting)
+        role = c.v(.role, z.role); hostId = c.v(.hostId, nil as String?); audio = c.v(.audio, z.audio)
+        permissions = c.v(.permissions, nil as [String: [String]]?); simPortBase = c.v(.simPortBase, z.simPortBase)
     }
 
-    // MARK: Sim ports (fixed, loopback only)
+    // MARK: Sim ports (loopback only)
     public static let simX32Port: UInt16 = 20023
     public static let simProPresenterPort: UInt16 = 20001
     public static let simLightingPort: UInt16 = 20600
 
+    private func simPort(_ offset: Int) -> UInt16 { UInt16(clamping: simPortBase + offset) }
+    public var simX32Port: UInt16 { simPort(23) }
+    public var simProPresenterPort: UInt16 { simPort(1) }
+    public var simLightingPort: UInt16 { simPort(600) }
+    public var simATEMPort: UInt16 { simPort(910) }
+
+    // MARK: Device modes
+
+    public var mixerMode: DeviceMode { mixer.mode ?? (sim.mixer ? .sim : .live) }
+    public var propresenterMode: DeviceMode { propresenter.mode ?? (sim.propresenter ? .sim : .live) }
+    public var pcoMode: DeviceMode { pco.mode ?? (sim.pco ? .sim : .live) }
+    public var lightingMode: DeviceMode { lighting.mode ?? (sim.lighting ? .sim : .live) }
+    public var atemMode: DeviceMode {
+        if sim.atem { return .sim }
+        switch atem.mode { case .sim: return .sim; case .off: return .off; case .native, .bridge: return .live }
+    }
+    public var audioMode: AudioMode { audio.mode ?? (sim.audio ? .sim : .device) }
+
+    /// Device id (LinkID raw value) -> mode, for devices.state.
+    public var deviceModes: [String: DeviceMode] {
+        ["mixer": mixerMode, "propresenter": propresenterMode, "pco": pcoMode, "atem": atemMode, "lighting": lightingMode,
+         "audio": audioMode == .off ? .off : (audioMode == .sim ? .sim : .live)]
+    }
+
+    /// True when nothing talks to real hardware (pairing code 000000, SIM tags).
+    public var allSimulated: Bool { !deviceModes.values.contains(.live) }
+
+    /// CLI --sim: every device simulated.
+    public mutating func forceAllSim() {
+        sim = Sim()
+        mixer.mode = .sim; propresenter.mode = .sim; pco.mode = .sim; lighting.mode = .sim; atem.mode = .sim
+        audio.mode = .sim
+    }
+
     // MARK: Derived
 
     /// Talkback is armed when the mixer is simulated, or when the real-console config explicitly arms it.
-    public var talkbackEffectivelyArmed: Bool { talkback.enabled && (sim.mixer || talkback.armed) }
+    /// Never armed without a console or without Brain audio (control-only Host).
+    public var talkbackEffectivelyArmed: Bool {
+        talkback.enabled && mixerMode != .off && audioMode != .off && (mixerMode == .sim || talkback.armed)
+    }
 
     public func clientConfig() -> ClientConfig {
         ClientConfig(talkTargets: talkback.targets.map { TalkTarget(id: $0.id, name: $0.name, detail: $0.detail) },

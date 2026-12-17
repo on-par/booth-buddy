@@ -1,4 +1,4 @@
-// Brain -> Phone messages. FROZEN at contracts-v1.
+// Brain -> client messages. contracts-v1 plus additive contracts-v2 (all new fields optional).
 import Foundation
 
 public struct Welcome: Codable, Equatable, Sendable {
@@ -8,10 +8,17 @@ public struct Welcome: Codable, Equatable, Sendable {
     public var simMode: Bool
     public var snapshot: BoothSnapshot
     public var config: ClientConfig
+    // contracts-v2 (optional)
+    /// Feature words the Host supports, e.g. "router", "strips", "devices", "ptt.kill".
+    public var capabilities: [String]?
+    public var hostId: String?
+    /// Permission groups granted to this client's role.
+    public var permissions: [String]?
     public init(brainName: String, sessionId: String, serverTimeMs: Int64, simMode: Bool, snapshot: BoothSnapshot,
-                config: ClientConfig) {
+                config: ClientConfig, capabilities: [String]? = nil, hostId: String? = nil, permissions: [String]? = nil) {
         self.brainName = brainName; self.sessionId = sessionId; self.serverTimeMs = serverTimeMs
         self.simMode = simMode; self.snapshot = snapshot; self.config = config
+        self.capabilities = capabilities; self.hostId = hostId; self.permissions = permissions
     }
 }
 
@@ -35,7 +42,11 @@ public struct Ack: Codable, Equatable, Sendable {
     public var id: String
     public var ok: Bool
     public var error: String?
-    public init(id: String, ok: Bool, error: String? = nil) { self.id = id; self.ok = ok; self.error = error }
+    /// contracts-v2: machine-readable reason (see AckCode). Optional.
+    public var code: String?
+    public init(id: String, ok: Bool, error: String? = nil, code: String? = nil) {
+        self.id = id; self.ok = ok; self.error = error; self.code = code
+    }
 }
 
 public struct Meters: Codable, Equatable, Sendable {
@@ -47,6 +58,11 @@ public struct Meters: Codable, Equatable, Sendable {
 public struct Links: Codable, Equatable, Sendable {
     public var links: [LinkStatus]
     public init(links: [LinkStatus]) { self.links = links }
+    /// Lenient: entries with an unknown link id are dropped.
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        links = try c.decode(LossyArray<LinkStatus>.self, forKey: .links).elements
+    }
 }
 
 public struct Presence: Codable, Equatable, Sendable {
@@ -112,6 +128,10 @@ public enum ServerMessage: Equatable, Sendable {
     case flightList(FlightList)
     case flightExportData(FlightExportData)
     case alert(Alert)
+    // contracts-v2
+    case mixerStrips(MixerStrips)
+    case mixerLevels(MixerLevels)
+    case devicesState(DevicesState)
     /// Unknown `t`. Receivers ignore it.
     case unknown(String)
 
@@ -139,6 +159,9 @@ public enum ServerMessage: Equatable, Sendable {
         case .flightList: return "flight.list"
         case .flightExportData: return "flight.exportData"
         case .alert: return "alert"
+        case .mixerStrips: return "mixer.strips"
+        case .mixerLevels: return "mixer.levels"
+        case .devicesState: return "devices.state"
         case .unknown(let t): return t
         }
     }

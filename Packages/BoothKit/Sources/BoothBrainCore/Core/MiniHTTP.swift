@@ -63,6 +63,13 @@ public final class MiniHTTPServer: @unchecked Sendable {
 
     public func stop() { listener?.cancel(); listener = nil }
 
+    /// Cancels the listener and waits until it is torn down so the port can be re-bound.
+    public func stopAndWait() async {
+        guard let l = listener else { return }
+        listener = nil
+        await awaitCancelled(l, queue: queue, log: log, what: "http port=\(port)")
+    }
+
     private func accept(_ c: NWConnection) {
         c.start(queue: queue)
         read(c, buffer: Data())

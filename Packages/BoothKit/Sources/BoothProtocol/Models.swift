@@ -7,6 +7,7 @@ public enum LinkID: String, Codable, Equatable, Sendable, CaseIterable {
 
 public enum LinkState: String, Codable, Equatable, Sendable {
     case connected, connecting, offline, sim, disabled
+    public init(from d: Decoder) throws { self = try lenientEnum(d, fallback: .offline) }
 }
 
 public struct LinkStatus: Codable, Equatable, Sendable {
@@ -51,15 +52,27 @@ public struct PPState: Codable, Equatable, Sendable {
     public var next: Slide?
     public var stageMessage: String
     public var stageMessageFrom: String?
+    // contracts-v2 (optional)
+    public var presentationUUID: String?
+    public var slides: [PPSlide]?
+    public var timers: [PPTimerState]?
     public init(presentationName: String? = nil, slideIndex: Int? = nil, slideCount: Int? = nil,
-                current: Slide? = nil, next: Slide? = nil, stageMessage: String = "", stageMessageFrom: String? = nil) {
+                current: Slide? = nil, next: Slide? = nil, stageMessage: String = "", stageMessageFrom: String? = nil,
+                presentationUUID: String? = nil, slides: [PPSlide]? = nil, timers: [PPTimerState]? = nil) {
         self.presentationName = presentationName; self.slideIndex = slideIndex; self.slideCount = slideCount
         self.current = current; self.next = next; self.stageMessage = stageMessage; self.stageMessageFrom = stageMessageFrom
+        self.presentationUUID = presentationUUID; self.slides = slides; self.timers = timers
     }
 }
 
-public enum PlanItemKind: String, Codable, Equatable, Sendable { case song, header, item, media }
-public enum PlanItemStatus: String, Codable, Equatable, Sendable { case done, current, upcoming }
+public enum PlanItemKind: String, Codable, Equatable, Sendable {
+    case song, header, item, media
+    public init(from d: Decoder) throws { self = try lenientEnum(d, fallback: .item) }
+}
+public enum PlanItemStatus: String, Codable, Equatable, Sendable {
+    case done, current, upcoming
+    public init(from d: Decoder) throws { self = try lenientEnum(d, fallback: .upcoming) }
+}
 
 public struct PlanItem: Codable, Equatable, Sendable, Identifiable {
     public var id: String
@@ -84,11 +97,15 @@ public struct PCOState: Codable, Equatable, Sendable {
     public var liveStartMs: Int64?
     public var controllerName: String?
     public var canControl: Bool?
+    // contracts-v2 (optional)
+    public var controllerIsMe: Bool?
+    public var controllerId: String?
     public init(serviceLabel: String = "", items: [PlanItem] = [], currentItemId: String? = nil, currentIndex: Int? = nil,
-                liveStartMs: Int64? = nil, controllerName: String? = nil, canControl: Bool? = nil) {
+                liveStartMs: Int64? = nil, controllerName: String? = nil, canControl: Bool? = nil,
+                controllerIsMe: Bool? = nil, controllerId: String? = nil) {
         self.serviceLabel = serviceLabel; self.items = items; self.currentItemId = currentItemId
         self.currentIndex = currentIndex; self.liveStartMs = liveStartMs; self.controllerName = controllerName
-        self.canControl = canControl
+        self.canControl = canControl; self.controllerIsMe = controllerIsMe; self.controllerId = controllerId
     }
 }
 
@@ -126,12 +143,22 @@ public struct ATEMState: Codable, Equatable, Sendable {
     public var streamDurationSec: Int?
     public var recordDurationSec: Int?
     public var asOfMs: Int64
+    // contracts-v2 (optional)
+    public var macros: [ATEMMacroInfo]?
+    /// Free-form switcher state words, e.g. "idle", "connecting", "streaming", "stopping".
+    public var streamState: String?
+    public var recordState: String?
+    public var controlArmed: Bool?
+    public var inTransition: Bool?
     public init(model: String? = nil, programInput: Int? = nil, previewInput: Int? = nil, inputs: [ATEMInput] = [],
                 streaming: Bool = false, recording: Bool = false, streamDurationSec: Int? = nil,
-                recordDurationSec: Int? = nil, asOfMs: Int64 = 0) {
+                recordDurationSec: Int? = nil, asOfMs: Int64 = 0, macros: [ATEMMacroInfo]? = nil,
+                streamState: String? = nil, recordState: String? = nil, controlArmed: Bool? = nil, inTransition: Bool? = nil) {
         self.model = model; self.programInput = programInput; self.previewInput = previewInput; self.inputs = inputs
         self.streaming = streaming; self.recording = recording; self.streamDurationSec = streamDurationSec
-        self.recordDurationSec = recordDurationSec; self.asOfMs = asOfMs
+        self.recordDurationSec = recordDurationSec; self.asOfMs = asOfMs; self.macros = macros
+        self.streamState = streamState; self.recordState = recordState; self.controlArmed = controlArmed
+        self.inTransition = inTransition
     }
 }
 
@@ -139,9 +166,17 @@ public struct LightCue: Codable, Equatable, Sendable, Identifiable {
     public var id: String
     public var name: String
     public var subtitle: String?
-    public init(id: String, name: String, subtitle: String? = nil) {
-        self.id = id; self.name = name; self.subtitle = subtitle
+    /// contracts-v2: "osc" or "midi".
+    public var transport: String?
+    public init(id: String, name: String, subtitle: String? = nil, transport: String? = nil) {
+        self.id = id; self.name = name; self.subtitle = subtitle; self.transport = transport
     }
+}
+
+public struct LightObserved: Codable, Equatable, Sendable {
+    public var text: String
+    public var ts: Int64
+    public init(text: String, ts: Int64) { self.text = text; self.ts = ts }
 }
 
 public struct LightingState: Codable, Equatable, Sendable {
@@ -149,8 +184,16 @@ public struct LightingState: Codable, Equatable, Sendable {
     public var lastCueId: String?
     public var lastSentMs: Int64?
     public var confirmed: Bool
-    public init(cues: [LightCue] = [], lastCueId: String? = nil, lastSentMs: Int64? = nil, confirmed: Bool = false) {
+    // contracts-v2 (optional)
+    /// "cue", "next" or "previous".
+    public var lastAction: String?
+    public var lastSentBy: String?
+    /// Observe-only input (e.g. MIDI monitor). Never forwarded anywhere.
+    public var observed: LightObserved?
+    public init(cues: [LightCue] = [], lastCueId: String? = nil, lastSentMs: Int64? = nil, confirmed: Bool = false,
+                lastAction: String? = nil, lastSentBy: String? = nil, observed: LightObserved? = nil) {
         self.cues = cues; self.lastCueId = lastCueId; self.lastSentMs = lastSentMs; self.confirmed = confirmed
+        self.lastAction = lastAction; self.lastSentBy = lastSentBy; self.observed = observed
     }
 }
 
@@ -221,9 +264,13 @@ public struct ChatMessage: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
-public enum FlightKind: String, Codable, Equatable, Sendable { case moment, issue, auto }
+public enum FlightKind: String, Codable, Equatable, Sendable {
+    case moment, issue, auto
+    public init(from d: Decoder) throws { self = try lenientEnum(d, fallback: .auto) }
+}
 public enum FlightSource: String, Codable, Equatable, Sendable {
     case producer, mixer, propresenter, atem, pco, lighting, talkback, system
+    public init(from d: Decoder) throws { self = try lenientEnum(d, fallback: .system) }
 }
 
 public struct FlightEntry: Codable, Equatable, Sendable, Identifiable {
@@ -248,11 +295,31 @@ public struct BoothSnapshot: Codable, Equatable, Sendable {
     public var links: [LinkStatus]
     public var presence: [Peer]
     public var ptt: PTTState
+    // contracts-v2 (optional)
+    public var devices: [DeviceStatus]?
+    public var strips: [MixerStrip]?
     public init(mixer: MixerState = MixerState(), pp: PPState = PPState(), pco: PCOState = PCOState(),
                 team: TeamState = TeamState(), atem: ATEMState = ATEMState(), lighting: LightingState = LightingState(),
-                links: [LinkStatus] = [], presence: [Peer] = [], ptt: PTTState = PTTState()) {
+                links: [LinkStatus] = [], presence: [Peer] = [], ptt: PTTState = PTTState(),
+                devices: [DeviceStatus]? = nil, strips: [MixerStrip]? = nil) {
         self.mixer = mixer; self.pp = pp; self.pco = pco; self.team = team; self.atem = atem
         self.lighting = lighting; self.links = links; self.presence = presence; self.ptt = ptt
+        self.devices = devices; self.strips = strips
+    }
+
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        mixer = try c.decode(MixerState.self, forKey: .mixer)
+        pp = try c.decode(PPState.self, forKey: .pp)
+        pco = try c.decode(PCOState.self, forKey: .pco)
+        team = try c.decode(TeamState.self, forKey: .team)
+        atem = try c.decode(ATEMState.self, forKey: .atem)
+        lighting = try c.decode(LightingState.self, forKey: .lighting)
+        links = try c.decode(LossyArray<LinkStatus>.self, forKey: .links).elements
+        presence = try c.decode([Peer].self, forKey: .presence)
+        ptt = try c.decode(PTTState.self, forKey: .ptt)
+        devices = try c.decodeIfPresent(LossyArray<DeviceStatus>.self, forKey: .devices)?.elements
+        strips = try c.decodeIfPresent(LossyArray<MixerStrip>.self, forKey: .strips)?.elements
     }
 }
 

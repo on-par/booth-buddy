@@ -89,7 +89,9 @@ public final class TalkbackPlayout: TalkbackAudioSink, @unchecked Sendable {
         #if os(macOS)
         let e = AVAudioEngine()
         let out = e.outputNode
-        if let uid = deviceUID {
+        // Device mode never plays through the system default output (it could be the booth speakers).
+        guard let uid = deviceUID else { return markUnavailable("no output device selected") }
+        do {
             guard var dev = AudioDevices.deviceID(forUID: uid) else { return markUnavailable("device not found uid=\(uid)") }
             guard let au = out.audioUnit else { return markUnavailable("output unit unavailable") }
             let st = AudioUnitSetProperty(au, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,

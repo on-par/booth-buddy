@@ -41,9 +41,10 @@ public final class ListenInEngine: ListenInService, @unchecked Sendable {
         }
     }
 
+    /// Device mode never falls back to the system default input: an unset uid means no device.
     private static func resolveInput(_ uid: String?) -> AudioDeviceInfo? {
-        if let uid { return AudioDevices.find(uid: uid) }
-        return AudioDevices.defaultInput()
+        guard let uid else { return nil }
+        return AudioDevices.find(uid: uid)
     }
 
     // MARK: ListenInService
@@ -61,8 +62,8 @@ public final class ListenInEngine: ListenInService, @unchecked Sendable {
         } else if let d = Self.resolveInput(config.inputDeviceUID), d.inputChannels > 0 {
             hub.publish(link: LinkStatus(id: .audio, status: .connected, detail: "Ready: \(d.name)"))
         } else {
-            log.warn("listen no input device available")
-            hub.publish(link: LinkStatus(id: .audio, status: .offline, detail: "No input device"))
+            log.warn("listen no input device selected uid=\(config.inputDeviceUID ?? "none")")
+            hub.publish(link: LinkStatus(id: .audio, status: .offline, detail: "No input device selected"))
         }
         #else
         hub.publish(link: LinkStatus(id: .audio, status: .offline, detail: "Audio input unsupported"))

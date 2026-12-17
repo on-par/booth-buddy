@@ -83,10 +83,3 @@ public final class SimProPresenterServer: @unchecked Sendable {
         }
     }
 }
-
-/// NSLock wrapper without the async-context availability annotation (critical sections never suspend).
-final class SimpleLock: @unchecked Sendable {
-    private let l = NSLock()
-    func lock() { l.lock() }
-    func unlock() { l.unlock() }
-}

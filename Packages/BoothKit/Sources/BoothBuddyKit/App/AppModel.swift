@@ -411,6 +411,9 @@ public final class AppModel {
             appendAlert(AppAlert(level: a.level, text: a.text))
         case .unknown(let t):
             log.debug("ignored message type=\(t)")
+        default:
+            // contracts-v2 messages this build does not show yet (mixer.strips, mixer.levels, devices.state).
+            log.debug("ignored message type=\(m.type)")
         }
     }
 

@@ -1,4 +1,4 @@
-// Envelope {"v":1,"t":"<type>","id":"<optional>","p":{...}} and the JSON codec. FROZEN at contracts-v1.
+// Envelope {"v":1,"t":"<type>","id":"<optional>","p":{...}} and the JSON codec. v stays 1; contracts-v2 is additive.
 import Foundation
 
 public let boothProtocolVersion = 1
@@ -71,7 +71,19 @@ public enum MessageCodec {
         case .chatHistory(let p): return enc(t, id, p)
         case .flightLog(let p): return enc(t, id, p)
         case .flightExport(let p): return enc(t, id, p)
-        case .ppClearStageMessage, .pcoTakeControl, .lightingNext, .listenStop, .flightList, .unknown:
+        case .mixerSetStrip(let p): return enc(t, id, p)
+        case .mixerSubscribe(let p): return enc(t, id, p)
+        case .ppTriggerIndex(let p): return enc(t, id, p)
+        case .ppTimer(let p): return enc(t, id, p)
+        case .atemSetPreview(let p): return enc(t, id, p)
+        case .atemSetProgram(let p): return enc(t, id, p)
+        case .atemCut(let p), .atemAuto(let p): return enc(t, id, p)
+        case .atemMacro(let p): return enc(t, id, p)
+        case .atemStream(let p): return enc(t, id, p)
+        case .atemRecord(let p): return enc(t, id, p)
+        case .pcoControl(let p): return enc(t, id, p)
+        case .ppClearStageMessage, .pcoTakeControl, .lightingNext, .listenStop, .flightList, .unknown,
+             .lightingPrevious, .pttKill:
             return enc(t, id, Empty())
         }
     }
@@ -102,6 +114,20 @@ public enum MessageCodec {
         case "flight.log": m = .flightLog(try dec(FlightLog.self, data, t))
         case "flight.list": m = .flightList
         case "flight.export": m = .flightExport(try dec(FlightExport.self, data, t))
+        case "mixer.setStrip": m = .mixerSetStrip(try dec(SetStrip.self, data, t))
+        case "mixer.subscribe": m = .mixerSubscribe(try dec(MixerSubscribe.self, data, t))
+        case "pp.triggerIndex": m = .ppTriggerIndex(try dec(PPTriggerIndex.self, data, t))
+        case "pp.timer": m = .ppTimer(try dec(PPTimer.self, data, t))
+        case "atem.setPreview": m = .atemSetPreview(try dec(ATEMSetPreview.self, data, t))
+        case "atem.setProgram": m = .atemSetProgram(try dec(ATEMSetProgram.self, data, t))
+        case "atem.cut": m = .atemCut(try dec(ATEMTransition.self, data, t))
+        case "atem.auto": m = .atemAuto(try dec(ATEMTransition.self, data, t))
+        case "atem.macro": m = .atemMacro(try dec(ATEMMacro.self, data, t))
+        case "atem.stream": m = .atemStream(try dec(ATEMStream.self, data, t))
+        case "atem.record": m = .atemRecord(try dec(ATEMRecord.self, data, t))
+        case "lighting.previous": m = .lightingPrevious
+        case "pco.control": m = .pcoControl(try dec(PCOControl.self, data, t))
+        case "ptt.kill": m = .pttKill
         default: m = .unknown(t)
         }
         return ClientEnvelope(id: head.id, message: m)
@@ -134,6 +160,9 @@ public enum MessageCodec {
         case .flightList(let p): return enc(t, id, p)
         case .flightExportData(let p): return enc(t, id, p)
         case .alert(let p): return enc(t, id, p)
+        case .mixerStrips(let p): return enc(t, id, p)
+        case .mixerLevels(let p): return enc(t, id, p)
+        case .devicesState(let p): return enc(t, id, p)
         case .unknown: return enc(t, id, Empty())
         }
     }
@@ -164,6 +193,9 @@ public enum MessageCodec {
         case "flight.list": return .flightList(try dec(FlightList.self, data, t))
         case "flight.exportData": return .flightExportData(try dec(FlightExportData.self, data, t))
         case "alert": return .alert(try dec(Alert.self, data, t))
+        case "mixer.strips": return .mixerStrips(try dec(MixerStrips.self, data, t))
+        case "mixer.levels": return .mixerLevels(try dec(MixerLevels.self, data, t))
+        case "devices.state": return .devicesState(try dec(DevicesState.self, data, t))
         default: return .unknown(t)
         }
     }

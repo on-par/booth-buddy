@@ -1,10 +1,16 @@
 // boothsmoke <case|all> --host 127.0.0.1 --port 7777 --http-port 7778 --code 000000
+// Cases live in SmokeCases.swift (frozen legacy set) and Cases/*.swift (one file per lane).
 import Foundation
 
 setvbuf(stdout, nil, _IOLBF, 0)
 
+/// Every case in run order: the frozen legacy cases first, then core, then each lane's cases, restarts last.
+let registry: [Smoke.Case] = Smoke.all + Smoke.coreCases + Smoke.presentationCases + Smoke.planCases
+    + Smoke.lightingCases + Smoke.mixerCases + Smoke.switcherCases + Smoke.configCases + Smoke.remoteCases
+    + Smoke.coreLastCases
+
 func usage() -> Never {
-    let names = Smoke.all.map(\.name).joined(separator: ", ")
+    let names = registry.map(\.name).joined(separator: ", ")
     FileHandle.standardError.write(Data("usage: boothsmoke <case|all> [--host H] [--port N] [--http-port N] [--code NNNNNN]\ncases: \(names)\n".utf8))
     exit(2)
 }
@@ -28,8 +34,8 @@ while !args.isEmpty {
 
 let selected: [Smoke.Case]
 if selection == "all" {
-    selected = Smoke.all
-} else if let one = Smoke.all.first(where: { $0.name == selection }) {
+    selected = registry
+} else if let one = registry.first(where: { $0.name == selection }) {
     selected = [one]
 } else {
     usage()

@@ -27,6 +27,7 @@ final class SmokeClient: @unchecked Sendable {
 
     let name: String
     let clientId: String
+    let role: String
     let ws: WSClient
     private let lock = NSLock()
     private var entries: [Entry] = []
@@ -37,8 +38,9 @@ final class SmokeClient: @unchecked Sendable {
     private(set) var welcome: Welcome?
     private(set) var welcomeRaw: Data?
 
-    init(name: String, ctx: Ctx) {
+    init(name: String, ctx: Ctx, role: String = "producer") {
         self.name = name
+        self.role = role
         self.clientId = "smoke-\(name.lowercased().replacingOccurrences(of: " ", with: "-"))-\(UUID().uuidString.prefix(8))"
         // A .url endpoint is required: with a bare host/port endpoint Network.framework never sends the WebSocket upgrade.
         let url = URL(string: "ws://\(ctx.host):\(ctx.port)/") ?? URL(fileURLWithPath: "/")
@@ -74,7 +76,7 @@ final class SmokeClient: @unchecked Sendable {
             if MonotonicClock.nowMs() > deadline { throw fail("\(name): could not connect within \(timeoutMs) ms") }
             await sleepMs(10)
         }
-        ws.send(.hello(Hello(clientId: clientId, name: name, role: "producer", code: code, protocolVersion: protocolVersion)))
+        ws.send(.hello(Hello(clientId: clientId, name: name, role: role, code: code, protocolVersion: protocolVersion)))
         let m = mark()
         let hit = await wait(since: m, timeoutMs: timeoutMs) { msg in
             switch msg { case .welcome, .helloRejected: return true; default: return false }
@@ -135,6 +137,19 @@ final class SmokeClient: @unchecked Sendable {
     // MARK: Sending
 
     func send(_ m: ClientMessage, id: String? = nil) { ws.send(m, id: id) }
+
+    /// Sends `m` with a fresh id and waits for its ack. nil = no ack within the timeout.
+    func command(_ m: ClientMessage, timeoutMs: Int = 3000) async -> Ack? {
+        let id = "cmd-" + UUID().uuidString.prefix(8)
+        let mk = mark()
+        send(m, id: id)
+        let hit = await wait(since: mk, timeoutMs: timeoutMs) { if case .ack(let a) = $0 { return a.id == id }; return false }
+        if case .ack(let a)? = hit?.message { return a }
+        return nil
+    }
+
+    /// Brain-clock now for atMs (the smoke client runs on the Brain's machine).
+    func brainNowMs() -> Int64 { nowMs() }
 
     /// Starts ptt.hb every 250 ms for `pressId` until stopHeartbeats().
     func startHeartbeats(pressId: String) {
@@ -213,6 +228,23 @@ struct Debug {
             }
             conn.start(queue: q)
         }
+    }
+
+    /// Any loopback debug route returning a JSON object.
+    func json(_ method: String, _ path: String) async throws -> (Int, [String: Any]) {
+        let (status, data) = try await request(method, path)
+        let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        return (status, obj)
+    }
+
+    /// Polls /health until it answers 200 (after a restart). Returns ms taken.
+    func waitHealthy(timeoutMs: Int) async throws -> Int {
+        let t0 = MonotonicClock.nowMs()
+        while Int(MonotonicClock.nowMs() - t0) < timeoutMs {
+            if let (s, _) = try? await request("GET", "/health"), s == 200 { return Int(MonotonicClock.nowMs() - t0) }
+            await sleepMs(200)
+        }
+        throw fail("/health not back within \(timeoutMs) ms")
     }
 
     func state() async throws -> BoothSnapshot {

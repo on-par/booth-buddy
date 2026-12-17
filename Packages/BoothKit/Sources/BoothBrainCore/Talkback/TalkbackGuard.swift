@@ -33,6 +33,8 @@ public final class TalkbackGuard: TalkbackService, @unchecked Sendable {
     private let sink: TalkbackAudioSink
     private weak var hub: BrainHub?
     private let mixerOnline: () -> Bool
+    /// Real Brain audio (audio.mode device): a press is denied audio_unavailable while the sink is not available.
+    private let audioLive: Bool
     private let log = Log("TalkbackGuard")
 
     private var phase: Phase = .fault
@@ -55,8 +57,9 @@ public final class TalkbackGuard: TalkbackService, @unchecked Sendable {
     ///   - armed: false denies every press with `not_armed` (real consoles ship disarmed).
     ///   - maxSeconds: max open duration (monotonic).
     ///   - mixerOnline: current console reachability.
+    ///   - audioLive: true when the sink is real Brain audio (deny audio_unavailable when it is not available).
     public init(config: BrainConfig.Talkback, enabled: Bool, armed: Bool, maxSeconds: Int, gate: TalkbackConsoleGate,
-                sink: TalkbackAudioSink, hub: BrainHub, mixerOnline: @escaping () -> Bool) {
+                sink: TalkbackAudioSink, hub: BrainHub, mixerOnline: @escaping () -> Bool, audioLive: Bool = false) {
         self.config = config
         self.enabled = enabled
         self.armed = armed
@@ -65,6 +68,7 @@ public final class TalkbackGuard: TalkbackService, @unchecked Sendable {
         self.sink = sink
         self.hub = hub
         self.mixerOnline = mixerOnline
+        self.audioLive = audioLive
         gate.onUnsafeChange = { [weak self] in self?.q.async { self?.unsafeRoutingDetected() } }
     }
 
@@ -145,6 +149,16 @@ public final class TalkbackGuard: TalkbackService, @unchecked Sendable {
         }
     }
 
+    /// Operator "Kill talkback": closes any open or opening press through the normal close path. Only ever closes.
+    public func operatorKill(by: String) {
+        q.async {
+            guard self.currentPress != nil else { return }
+            self.log.info("operator kill")
+            self.record("Talkback killed by \(by)")
+            self.close(.operatorKill)
+        }
+    }
+
     public func audio(clientId: String, frame: AudioFrame) {
         q.async {
             if case .open(let p) = self.phase, p.clientId == clientId, frame.kind == .talkback {
@@ -208,6 +222,7 @@ public final class TalkbackGuard: TalkbackService, @unchecked Sendable {
         guard !stopped else { return deny(clientId, pressId, .disabled, "brain stopping") }
         guard enabled else { return deny(clientId, pressId, .disabled) }
         guard armed else { return deny(clientId, pressId, .notArmed) }
+        guard !audioLive || sink.isAvailable else { return deny(clientId, pressId, .audioUnavailable) }
         guard bootConfirmed else { return deny(clientId, pressId, .consoleOffline, "strip mute not confirmed") }
         if let p = currentPress, p.clientId == clientId, p.pressId == pressId { return } // duplicate begin
         guard case .idle = phase else { return deny(clientId, pressId, .busy) }

@@ -1,4 +1,5 @@
 // Loopback-only HTTP: /health, /state, and (sim only) console debug hooks used by boothsmoke.
+// Sim adapters add their own routes through DebugRouteProvider.
 import Foundation
 
 public final class DebugRoutes: @unchecked Sendable {
@@ -6,10 +7,13 @@ public final class DebugRoutes: @unchecked Sendable {
     private let hub: Hub
     private let services: BrainServices
     private let simMode: Bool
+    private weak var runtime: BrainRuntime?
+    private let providers: [DebugRouteProvider]
     private let log = Log("DebugRoutes")
 
-    public init(port: UInt16, hub: Hub, services: BrainServices, simMode: Bool) {
-        self.hub = hub; self.services = services; self.simMode = simMode
+    public init(port: UInt16, hub: Hub, services: BrainServices, simMode: Bool, runtime: BrainRuntime? = nil,
+                providers: [DebugRouteProvider] = []) {
+        self.hub = hub; self.services = services; self.simMode = simMode; self.runtime = runtime; self.providers = providers
         self.server = MiniHTTPServer(port: port, loopbackOnly: true)
     }
 
@@ -53,17 +57,36 @@ public final class DebugRoutes: @unchecked Sendable {
             guard services.simConsole != nil else { return .notFound }
             return .json(MessageCodec.json(services.talkback.debugStats()))
         }
+        // Sim only: Apply (restart) as the Devices tab does it. 409 while talkback is open unless confirm=1.
+        server.route("POST", "/debug/apply") { [weak runtime] req in
+            guard sim, let runtime else { return .notFound }
+            let confirm = DebugRoutes.flag(req.query["confirm"])
+            if BrainRuntime.isTalking(services.talkback.currentState.state) && !confirm {
+                return DebugRoutes.jsonObject(["ok": false, "reason": "talkback_open"], status: 409)
+            }
+            // Respond first: the restart stops this server.
+            Task.detached {
+                do {
+                    let r = try await runtime.apply(confirmCloseTalkback: confirm, by: "debug")
+                    if r != .applied { Log("DebugRoutes").warn("debug apply not applied result=\(r)") }
+                } catch {
+                    Log("DebugRoutes").warn("debug apply failed error=\(errorCode(error))")
+                }
+            }
+            return DebugRoutes.jsonObject(["ok": true, "restarting": true], status: 202)
+        }
+        for p in providers { p.registerDebugRoutes(server) }
         try server.start()
         log.info("debug http on 127.0.0.1:\(server.port) sim=\(simMode)")
     }
 
-    public func stop() { server.stop() }
+    public func stop() async { await server.stopAndWait() }
 
-    private static func flag(_ s: String?) -> Bool { s == "1" || s == "true" }
+    public static func flag(_ s: String?) -> Bool { s == "1" || s == "true" }
 
-    private static func jsonObject(_ obj: [String: Any]) -> HTTPResponse {
+    public static func jsonObject(_ obj: [String: Any], status: Int = 200) -> HTTPResponse {
         do {
-            return .json(try JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]))
+            return .json(try JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]), status: status)
         } catch {
             Log("DebugRoutes").warn("json encode failed error=\(errorCode(error))")
             return .text("encode_failed", status: 500)

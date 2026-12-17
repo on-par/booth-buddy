@@ -29,3 +29,6 @@ build/
 Config/Local.xcconfig
 node_modules/
 .build-*/
+
+# Per-worktree xcodebuild derived data (never commit)
+.dd/

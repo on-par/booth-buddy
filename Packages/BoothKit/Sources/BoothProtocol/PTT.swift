@@ -40,6 +40,8 @@ public enum PTTCloseReason: String, Codable, Equatable, Sendable, CaseIterable {
     case unsafeRouting = "unsafe_routing"
     case consoleOffline = "console_offline"
     case brainShutdown = "brain_shutdown"
+    /// contracts-v2: an operator pressed Kill talkback.
+    case operatorKill = "operator_kill"
 }
 
 public struct PTTState: Codable, Equatable, Sendable {
@@ -58,5 +60,22 @@ public struct PTTState: Codable, Equatable, Sendable {
         self.state = state; self.holderClientId = holderClientId; self.holderName = holderName; self.targetId = targetId
         self.pressId = pressId; self.openedAtMs = openedAtMs; self.maxDurationSec = maxDurationSec
         self.confirmed = confirmed; self.lastCloseReason = lastCloseReason
+    }
+
+    /// Lenient: an unknown close reason decodes as nil instead of failing the whole state.
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        state = try c.decode(PTTPhase.self, forKey: .state)
+        holderClientId = try c.decodeIfPresent(String.self, forKey: .holderClientId)
+        holderName = try c.decodeIfPresent(String.self, forKey: .holderName)
+        targetId = try c.decodeIfPresent(String.self, forKey: .targetId)
+        pressId = try c.decodeIfPresent(String.self, forKey: .pressId)
+        openedAtMs = try c.decodeIfPresent(Int64.self, forKey: .openedAtMs)
+        maxDurationSec = try c.decode(Int.self, forKey: .maxDurationSec)
+        confirmed = try c.decode(Bool.self, forKey: .confirmed)
+        if let raw = try c.decodeIfPresent(String.self, forKey: .lastCloseReason) {
+            lastCloseReason = PTTCloseReason(rawValue: raw)
+            if lastCloseReason == nil { ProtocolDiagnostics.log("debug lenient-decode type=PTTCloseReason raw=\(raw)") }
+        }
     }
 }

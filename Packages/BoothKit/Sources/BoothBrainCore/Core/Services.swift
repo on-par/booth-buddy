@@ -1,4 +1,5 @@
-// Brain internal contracts. FROZEN at contracts-v1 (coordinator-owned). Changes after the freeze are additive.
+// Brain internal contracts (coordinator-owned). contracts-v1 plus additive contracts-v2: every new service method
+// has a default "unsupported" implementation below, so adapters compile untouched and lanes override in their own files.
 import Foundation
 import BoothProtocol
 import BoothSupport
@@ -17,8 +18,12 @@ public struct FlightDraft: Equatable, Sendable {
 /// Error with a user-facing message, returned in `ack.error`.
 public struct ServiceError: Error, LocalizedError, Equatable, Sendable {
     public var message: String
-    public init(_ message: String) { self.message = message }
+    /// Machine-readable ack code (contracts-v2). nil = generic failure.
+    public var code: AckCode?
+    public init(_ message: String, code: AckCode? = nil) { self.message = message; self.code = code }
     public var errorDescription: String? { message }
+
+    public static func unsupported(_ what: String) -> ServiceError { ServiceError("\(what) is not supported", code: .unsupported) }
 }
 
 /// The central state + fan-out point. Thread-safe: implementations hop to one serial queue.
@@ -32,6 +37,12 @@ public protocol BrainHub: AnyObject {
     func publish(lighting: LightingState)
     func publish(link: LinkStatus)
     func publish(ptt: PTTState)
+    /// contracts-v2: rich device health (overrides the status derived from publish(link:) for that id).
+    func publish(device: DeviceStatus)
+    /// contracts-v2: full strip list (mixer.strips). Broadcast on change.
+    func publish(strips: [MixerStrip])
+    /// contracts-v2: bus/main/ch levels, 10 Hz, droppable, sent only to mixer.subscribe{levels:true} clients.
+    func publish(levels: MixerLevels)
     func record(_ draft: FlightDraft)
     func alert(_ level: AlertLevel, _ text: String)
     func send(_ message: ServerMessage, to clientId: String)
@@ -70,6 +81,12 @@ public protocol MixerService: AnyObject {
     func setFader(channel: Int, value: Double) async throws
     var isOnline: Bool { get }
     var gate: TalkbackConsoleGate { get }
+    /// contracts-v2. The adapter enforces X32WritePolicy (talkback strip, sends, LR/mono, routing are never reachable).
+    func setStrip(_ command: SetStrip) async throws
+}
+
+public extension MixerService {
+    func setStrip(_ command: SetStrip) async throws { throw ServiceError.unsupported("mixer.setStrip") }
 }
 
 /// Debug hooks of the simulated console (sim mode only).
@@ -88,6 +105,14 @@ public protocol PresentationService: AnyObject {
     func trigger(_ action: SlideAction) async throws
     func setStageMessage(_ text: String, from: String?) async throws
     func clearStageMessage() async throws
+    // contracts-v2
+    func trigger(index: Int, presentationUUID: String?) async throws
+    func timer(id: String, op: TimerOp) async throws
+}
+
+public extension PresentationService {
+    func trigger(index: Int, presentationUUID: String?) async throws { throw ServiceError.unsupported("pp.triggerIndex") }
+    func timer(id: String, op: TimerOp) async throws { throw ServiceError.unsupported("pp.timer") }
 }
 
 public protocol PlanService: AnyObject {
@@ -95,11 +120,46 @@ public protocol PlanService: AnyObject {
     func stop()
     func advance(_ direction: Direction) async throws
     func takeControl() async throws
+    // contracts-v2
+    /// Refuses with stale_state when `expectItemId` is set and is not the current item.
+    func advance(_ direction: Direction, expectItemId: String?) async throws
+    /// take only when not controller (confirm_required if someone else controls and !confirmed); release only when controller.
+    func control(_ action: PCOControlAction, confirmed: Bool) async throws
+}
+
+public extension PlanService {
+    func advance(_ direction: Direction, expectItemId: String?) async throws {
+        guard expectItemId == nil else { throw ServiceError.unsupported("pco.advance expectItemId") }
+        try await advance(direction)
+    }
+    /// Default: take = legacy takeControl(); release is unsupported until the adapter implements it.
+    func control(_ action: PCOControlAction, confirmed: Bool) async throws {
+        guard action == .take else { throw ServiceError.unsupported("pco.control release") }
+        try await takeControl()
+    }
 }
 
 public protocol SwitcherService: AnyObject {
     func start(hub: BrainHub)
     func stop()
+    // contracts-v2. Services check every expect* against current state (stale_state) before writing.
+    func setPreview(input: Int) async throws
+    func setProgram(input: Int, expectProgram: Int?) async throws
+    func cut(expectProgram: Int?, expectPreview: Int?) async throws
+    func auto(expectProgram: Int?, expectPreview: Int?) async throws
+    func runMacro(index: Int) async throws
+    func setStreaming(_ on: Bool, expectStreaming: Bool) async throws
+    func setRecording(_ on: Bool, expectRecording: Bool) async throws
+}
+
+public extension SwitcherService {
+    func setPreview(input: Int) async throws { throw ServiceError.unsupported("atem.setPreview") }
+    func setProgram(input: Int, expectProgram: Int?) async throws { throw ServiceError.unsupported("atem.setProgram") }
+    func cut(expectProgram: Int?, expectPreview: Int?) async throws { throw ServiceError.unsupported("atem.cut") }
+    func auto(expectProgram: Int?, expectPreview: Int?) async throws { throw ServiceError.unsupported("atem.auto") }
+    func runMacro(index: Int) async throws { throw ServiceError.unsupported("atem.macro") }
+    func setStreaming(_ on: Bool, expectStreaming: Bool) async throws { throw ServiceError.unsupported("atem.stream") }
+    func setRecording(_ on: Bool, expectRecording: Bool) async throws { throw ServiceError.unsupported("atem.record") }
 }
 
 public protocol LightingService: AnyObject {
@@ -107,6 +167,16 @@ public protocol LightingService: AnyObject {
     func stop()
     func trigger(cueId: String) async throws
     func next() async throws
+    // contracts-v2: `by` is the actor name for lastSentBy. After next/previous the service never guesses the cue.
+    func trigger(cueId: String, by: String) async throws
+    func next(by: String) async throws
+    func previous(by: String) async throws
+}
+
+public extension LightingService {
+    func trigger(cueId: String, by: String) async throws { try await trigger(cueId: cueId) }
+    func next(by: String) async throws { try await next() }
+    func previous(by: String) async throws { throw ServiceError.unsupported("lighting.previous") }
 }
 
 // MARK: Audio
@@ -148,6 +218,15 @@ public protocol TalkbackService: AnyObject {
     func shutdown() async
     func debugStats() -> TalkbackDebugStats
     var currentState: PTTState { get }
+    /// contracts-v2: closes any open or opening press (reason operator_kill). Only ever closes.
+    func operatorKill(by: String)
+}
+
+// MARK: Debug routes
+
+/// Sim objects register their own loopback-only debug routes (only when that device runs in sim mode).
+public protocol DebugRouteProvider: AnyObject {
+    func registerDebugRoutes(_ server: MiniHTTPServer)
 }
 
 // MARK: Comms
@@ -163,7 +242,7 @@ public protocol FlightService: AnyObject {
     func exportCSV() -> String
 }
 
-/// Everything ClientSession / DebugRoutes route to. Built by BrainRuntime.
+/// Everything CommandRouter / DebugRoutes route to. Built by BrainRuntime.
 public final class BrainServices {
     public let mixer: MixerService
     public let presentation: PresentationService

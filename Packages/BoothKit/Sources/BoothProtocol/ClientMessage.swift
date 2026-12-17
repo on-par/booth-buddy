@@ -1,4 +1,4 @@
-// Phone -> Brain messages. FROZEN at contracts-v1.
+// Client -> Brain messages. contracts-v1 plus additive contracts-v2 (all new fields optional).
 import Foundation
 
 public struct Empty: Codable, Equatable, Sendable { public init() {} }
@@ -46,7 +46,13 @@ public struct StageMessage: Codable, Equatable, Sendable {
 
 public struct PCOAdvance: Codable, Equatable, Sendable {
     public var direction: Direction
-    public init(direction: Direction) { self.direction = direction }
+    /// contracts-v2: the item the sender believes is current. A mismatch is refused with stale_state.
+    public var expectItemId: String?
+    /// contracts-v2: Brain-clock send time.
+    public var atMs: Int64?
+    public init(direction: Direction, expectItemId: String? = nil, atMs: Int64? = nil) {
+        self.direction = direction; self.expectItemId = expectItemId; self.atMs = atMs
+    }
 }
 
 public struct LightingTrigger: Codable, Equatable, Sendable {
@@ -125,6 +131,21 @@ public enum ClientMessage: Equatable, Sendable {
     case flightLog(FlightLog)
     case flightList
     case flightExport(FlightExport)
+    // contracts-v2
+    case mixerSetStrip(SetStrip)
+    case mixerSubscribe(MixerSubscribe)
+    case ppTriggerIndex(PPTriggerIndex)
+    case ppTimer(PPTimer)
+    case atemSetPreview(ATEMSetPreview)
+    case atemSetProgram(ATEMSetProgram)
+    case atemCut(ATEMTransition)
+    case atemAuto(ATEMTransition)
+    case atemMacro(ATEMMacro)
+    case atemStream(ATEMStream)
+    case atemRecord(ATEMRecord)
+    case lightingPrevious
+    case pcoControl(PCOControl)
+    case pttKill
     /// Unknown `t`. Receivers ignore it.
     case unknown(String)
 
@@ -152,6 +173,20 @@ public enum ClientMessage: Equatable, Sendable {
         case .flightLog: return "flight.log"
         case .flightList: return "flight.list"
         case .flightExport: return "flight.export"
+        case .mixerSetStrip: return "mixer.setStrip"
+        case .mixerSubscribe: return "mixer.subscribe"
+        case .ppTriggerIndex: return "pp.triggerIndex"
+        case .ppTimer: return "pp.timer"
+        case .atemSetPreview: return "atem.setPreview"
+        case .atemSetProgram: return "atem.setProgram"
+        case .atemCut: return "atem.cut"
+        case .atemAuto: return "atem.auto"
+        case .atemMacro: return "atem.macro"
+        case .atemStream: return "atem.stream"
+        case .atemRecord: return "atem.record"
+        case .lightingPrevious: return "lighting.previous"
+        case .pcoControl: return "pco.control"
+        case .pttKill: return "ptt.kill"
         case .unknown(let t): return t
         }
     }
