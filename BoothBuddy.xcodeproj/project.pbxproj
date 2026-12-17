@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		4D8F2BB5D524B1570C46C372 /* BoothBrainCore in Frameworks */ = {isa = PBXBuildFile; productRef = E4AE68D5A31DC662222267B2 /* BoothBrainCore */; };
 		6FFAFE8995D4C5B1B73202B2 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 70D49E4FB10DA95496E62E45 /* Assets.xcassets */; };
+		7528ADFF9AAE5718EE6CC4E1 /* BoothBuddy.icns in Resources */ = {isa = PBXBuildFile; fileRef = E77D319892062340C0C701B5 /* BoothBuddy.icns */; };
 		A3287BE4F4DB4FA5E3AA6F07 /* BoothBuddyKit in Frameworks */ = {isa = PBXBuildFile; productRef = AD399E15770A6E672CA66A39 /* BoothBuddyKit */; };
 		FADDC9E44D1633D309BB502A /* BoothBrainApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A86B0CFC1F9C2C78C67278C7 /* BoothBrainApp.swift */; };
 		FB48B4B47EC6C566EF1E3983 /* BoothBuddyApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF0549C6328251A982A7668F /* BoothBuddyApp.swift */; };
@@ -22,6 +23,7 @@
 		83C84614E8B02ECBF9809E48 /* BoothKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = BoothKit; path = Packages/BoothKit; sourceTree = SOURCE_ROOT; };
 		A86B0CFC1F9C2C78C67278C7 /* BoothBrainApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BoothBrainApp.swift; sourceTree = "<group>"; };
 		AF0549C6328251A982A7668F /* BoothBuddyApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BoothBuddyApp.swift; sourceTree = "<group>"; };
+		E77D319892062340C0C701B5 /* BoothBuddy.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = BoothBuddy.icns; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -65,6 +67,7 @@
 			isa = PBXGroup;
 			children = (
 				A86B0CFC1F9C2C78C67278C7 /* BoothBrainApp.swift */,
+				E77D319892062340C0C701B5 /* BoothBuddy.icns */,
 			);
 			path = BoothBrain;
 			sourceTree = "<group>";
@@ -113,6 +116,7 @@
 			buildConfigurationList = F3AE92E87A767F4232261874 /* Build configuration list for PBXNativeTarget "BoothBrain" */;
 			buildPhases = (
 				8E1D4A5D755241A4EA88DA46 /* Sources */,
+				C8870D97F6D9C2729C380C53 /* Resources */,
 				A00AC26DCAEA99EB522AD2A7 /* Frameworks */,
 			);
 			buildRules = (
@@ -198,6 +202,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		C8870D97F6D9C2729C380C53 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7528ADFF9AAE5718EE6CC4E1 /* BoothBuddy.icns in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -223,7 +235,7 @@
 		30C5E5898C6DE861DD3E66FC /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = "";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
@@ -387,7 +399,7 @@
 		AE45AAD5D82AD5AB8EE734BB /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = "";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
