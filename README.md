@@ -2,7 +2,7 @@
 
 A church production command center, all native Swift.
 
-- **Booth Brain**: a macOS server that sits in the booth and talks to the gear on the local network: Behringer X32 / Midas M32 (OSC), ProPresenter (Network API), Blackmagic ATEM (control and state), and Planning Center Online Services.
+- **Booth Brain**: a macOS app that sits in the booth and talks to the gear on the local network: Behringer X32 / Midas M32 (OSC), ProPresenter (Network API), Blackmagic ATEM (state, plus switcher control that ships disarmed), lighting (Lightkey OSC, optional send-only MIDI) and Planning Center Online Services. Its single window is a backstage command center: Overview, Service, Slides, Audio, Switcher, Lights, Comms and Devices.
 - **Booth Buddy**: a SwiftUI iPhone app that connects to Booth Brain for service flow, audio, talkback, and booth chat.
 
 Shared code lives in the `BoothKit` Swift package; the apps are thin shells on top of it.
@@ -22,11 +22,23 @@ Requirements: Xcode 16 or later with the iOS platform installed. Nothing else: n
 
 Headless Brain (Terminal, useful for testing): `swift run --package-path Packages/BoothKit boothbrain --sim`
 
-Flags: `--sim`, `--code <6 digits>`, `--port 7777`, `--http-port 7778`, `--ptt-max <sec>`, `--config <path>`, `--verbose`.
+Flags: `--sim`, `--code <6 digits>`, `--port 7777`, `--http-port 7778`, `--ptt-max <sec>`, `--config <path>`, `--sim-port-base <n>`, `--allow-second-host`, `--verbose`.
 
-Smoke test (boots a sim Brain and runs every end-to-end case, including all talkback interlocks): `scripts/smoke.sh`
+Smoke test (boots a sim Brain and runs every end-to-end case, including all talkback interlocks and the command-policy checks): `scripts/smoke.sh`. `BB_PORT_BASE=<n> scripts/smoke.sh` moves every port so two checkouts can run it at once; `scripts/smoke.sh <case>` runs one case. The smoke Brain uses a throwaway config, never your real one.
 
 Fresh-clone build check of the current commit: `scripts/fresh-clone-check.sh`
+
+Headless Remote Console check against a running Host: `boothbrain --remote-check <host> [--port 7777] [--code <6 digits>]`
+
+## Booth topology
+
+- **One Host per booth.** The Host is the BoothBrain app (or `boothbrain`) on the booth Mac. It alone talks to the console, ProPresenter, Planning Center, the switcher and lighting, and it alone owns Brain audio and talkback.
+- **Remote Consoles.** Any other Mac runs the same BoothBrain app as a Remote Console: launch with `-bbRole remote` (optionally `-bbHost <host> -bbPort 7777 -bbCode <code>`), or pick a Host from the Bonjour list. A Remote Console is a WebSocket client with the `console` role. It never builds mixer, talkback or audio services, never promotes itself to Host, and greys out while disconnected.
+- **Phones** connect to the Host as before (role `producer`).
+- **HostGuard.** Before a non-sim Host starts, it browses Bonjour for about 1.5 s and refuses to start if another non-sim Host is already advertising (TXT `role=host`, `sim=0`, different `id`). `--allow-second-host` overrides it. Sim Hosts never block and are never blocked.
+- **Control-only Wi-Fi Host fallback.** If the Host Mac has no audio interface (for example a laptop on Wi-Fi), set `audio.mode: "off"`: listen-in is off, talkback is refused, and the talkback strip is still force-muted at boot, on reconnect and at shutdown.
+
+The Mac window has one sidebar: Overview, Service, Slides, Audio, Switcher, Lights, Comms and Devices. `-bbTab <name>` opens a tab at launch. Panels show a SIM tag for simulated devices and dim when their data is stale.
 
 ## Repo layout
 
@@ -36,9 +48,10 @@ Apps/BoothBrain/          macOS app shell
 Packages/BoothKit/        all logic
   BoothProtocol           shared wire models, JSON codec, binary audio frame format
   BoothSupport            shared logging, PCM16, OSC codec, monotonic clock
-  BoothTransport          shared WebSocket client (Network.framework)
+  BoothTransport          shared WebSocket client, Brain connection and Bonjour browser (Network.framework)
   BoothDesign             shared dark booth design tokens and SwiftUI components
-  BoothBrainCore          Brain: server, X32, ProPresenter, PCO, ATEM, lighting, audio, talkback guard, chat, flight recorder
+  BoothBrainCore          Brain: command router, server, X32, ProPresenter, PCO, ATEM, lighting, audio, talkback guard,
+                          chat, flight recorder, and the Mac console (Host and Remote)
   BoothBuddyKit           iPhone: store, connection, audio and PTT, screens
   boothbrain / boothsmoke CLI Brain and end-to-end smoke client
 Config/                   xcconfigs and an example Brain config
@@ -62,21 +75,49 @@ Booth Brain alone decides whether talkback is open. `TalkbackGuard` is the only 
 - **S9 Single talker:** a second talker is denied. Console offline means deny.
 - **S10 Disarmed:** with a real console configured, talkback ships disarmed (`talkback.armed: false`).
 - **S11 No speaker leak:** listen-in refuses to play through the phone speaker; it needs headphones or AirPods.
+- **S12 Operator kill:** anyone with the `ptt.kill` permission (phones and consoles by default) can end someone else's talkback. It only ever closes, through the normal close path, and never needs a confirm.
+- **S13 No default audio device:** with real Brain audio (`audio.mode: "device"`), talkback never plays through the Mac's default output and listen-in never taps the default input. An unset or missing device means talkback is refused (`audio_unavailable`).
+- **S14 Restart and Apply:** every restart (including Apply from the Devices tab) runs the boot order again, so the strip is force-muted before any client can connect. Apply is refused while someone is talking unless the operator confirms, which closes talkback first.
 
 If the console cannot confirm a mute, every phone gets a critical alert: "TALKBACK MAY BE OPEN — mute the talkback strip on the console". If Booth Brain crashes while talkback is open, the strip stays open (silent) until the Brain restarts.
+
+## Safety model (commands)
+
+Every command from phones, the Host window and Remote Consoles goes through one `CommandRouter`. No view or client calls a device directly.
+
+- **C1 Permissions by role:** `producer` (phones; unknown roles too) gets `mixer.mics`, `pp.basic`, `pco`, `lighting`, `listen`, `ptt`, `ptt.kill`, `chat`, `flight`, `atem.preview`. `console` gets everything, adding `mixer.full`, `pp.jump`, `atem.cut`, `atem.macro`, `atem.stream`. Override per role with `permissions`. A refused command gets `ack.code: not_permitted`. The role is declared by the client after pairing, so this is a guard against mistakes, not authentication; the pairing code is the authentication.
+- **C2 Confirm:** switcher program, cut, auto, macro, stream and record, Main LR mute or fader, and taking PCO Live from someone else need `confirmed: true`, else `confirm_required`.
+- **C3 Freshness:** guarded commands carry `atMs` on the Brain clock. Older than 2 s (or more than 2 s ahead) is refused with `stale_command`. There is no offline command queue: commands while disconnected fail in the UI.
+- **C4 Expect-state:** cut/auto/program carry the program and preview the operator saw, stream/record carry the state they saw, PCO advance carries the item id. A mismatch is refused with `stale_state`.
+- **C5 Serial and dedupe:** one command at a time per device. A retry with the same id, or the same trigger from anyone within 300 ms, is acknowledged `deduped` and not run again.
+- **C6 Console write policy:** outside the talkback gate, only on/mute and fader of channels, aux inputs, buses, DCAs, mute groups (and Main LR when armed) are writable. The talkback strip (any spelling), sends, LR/mono assigns, talkback config, scene/snippet recall, routing and headamps are never reachable (`locked_talkback` or a refusal).
+- **C7 Disarmed by default:** live switcher writes need `atem.controlArmed: true`; Main LR needs `mixer.allowMain: true`. Otherwise `not_armed`. The simulators are always armed.
+- **C8 Honest state:** lighting OSC and MIDI are "sent hh:mm:ss · unconfirmed", never confirmed. After lighting next/previous the Brain does not guess which cue is live. Red means on air only.
+
+## Lighting and MIDI
+
+- **Lightkey preset (default):** OSC to port 21600. A cue fires `/live/{page}/cue/{cue}/activate` from the cue's `page` (default `lighting.page`) and `cue` (default the cue name). A non-empty `address` always overrides. `nextAddress` and `previousAddress` are unset by default; the buttons appear only when they are set.
+- **MIDI (optional, send-only, off by default):** set `lighting.midi.enabled` and one `destination`. A cue with `transport: "midi"` sends note-on, then note-off 100 ms later, on `midiChannel` (default `lighting.midi.channel`, 16) and `midiNote`. A cue uses exactly one transport.
+- **ProPresenter keeps automation.** ProPresenter's own MIDI cues stay the only automatic trigger. The Brain never fires a cue by itself. List the channels and notes ProPresenter uses in `reservedChannels` / `reservedNotes`; a Brain cue there is refused (`midi_collision`) unless it sets `shareWithProPresenter: true`.
+- **Monitor input (optional):** `monitorSource` is observe-only. It shows the last message seen, ignores the Brain's own echoes, and never forwards anything or fires a cue.
 
 ## Configuration
 
 Config lives outside the repo at `~/Library/Application Support/BoothBrain/config.json`. It is written on first launch with every simulator on. See `Config/brain.config.example.json` for every key. All IPs in this repo are placeholders (`192.0.2.x`).
 
-- `sim.*`: per-integration simulators. With any real integration enabled, the Brain generates a random 6-digit pairing code, saves it in the config and shows it in its window and log.
-- `mixer`: X32/M32 host and port 10023, and the channels to show (`ch`, `role`).
+- `sim.*` or per-device `mode` (`sim`, `live`, `off`; `atem.mode` is `sim`, `native`, `off`): what each device runs as. A `mode` key wins over `sim.*`. With any real integration enabled, the Brain generates a random 6-digit pairing code, saves it in the config and shows it in its window and log.
+- `mixer`: X32/M32 host and port 10023, the channels phones show (`ch`, `role`), and `allowMain` (default `false`).
 - `talkback`: `strip` (e.g. `ch/32` or `auxin/07`), `armed`, `maxSeconds`, `heartbeatTimeoutMs`, `targets` (`id`, `name`, `detail`, `buses`), `outputDeviceUID`, `outputChannel`. Set `enabled: false` to force-disable talkback.
 - `listen`: `inputDeviceUID` and the mixes (`id`, `name`, 1-based `left`/`right` input channels).
 - `propresenter`: host and port of the ProPresenter Network API.
-- `pco`: `serviceTypeId` and optional `planId`. The Planning Center app id and secret go in the Brain's Settings window (stored in the Keychain) or the `PCO_APP_ID` / `PCO_SECRET` environment variables for the CLI.
-- `atem`: host and `mode` (`native`, `sim`, `off`).
-- `lighting`: OSC host and port (Lightkey default 21600), cue list (`id`, `name`, `subtitle`, `address`, `args`) and `nextAddress`. Status is always "last sent", never confirmed.
+- `pco`: `serviceTypeId` and optional `planId`. The Planning Center app id and secret go in the Devices tab on the Host (stored in the Keychain) or the `PCO_APP_ID` / `PCO_SECRET` environment variables for the CLI.
+- `atem`: host, `mode` (`native`, `sim`, `off`) and `controlArmed` (default `false`).
+- `lighting`: OSC host and port (Lightkey default 21600), `preset` (`lightkey` or `raw`), `page`, cue list (`id`, `name`, `subtitle`, `address`, `args`, `page`, `cue`, `transport`, `midiChannel`, `midiNote`, `shareWithProPresenter`), `nextAddress`, `previousAddress` and `midi` (see above). Status is always "last sent", never confirmed.
+- `audio.mode`: `device` (real interface, never the system default), `sim` or `off` (control-only Host).
+- `permissions`: role to permission groups, e.g. `{"producer": ["pco", "chat", "ptt", "ptt.kill"]}`.
+- `role` (`host` or `remote`), `hostId` and `simPortBase` (simulator ports, default 20000).
+
+The Devices tab on the Host edits these per device (mode, endpoint, Test, Discover) and applies them with one Apply. Planning Center credentials are stored only in the Keychain.
 
 ## Sunday hardware checklist
 
@@ -86,7 +127,21 @@ Config lives outside the repo at `~/Library/Application Support/BoothBrain/confi
 4. Keep talkback disarmed until the routing is tested on site with nobody wearing in-ears. Then set `talkback.armed: true`.
 5. ProPresenter: enable the Network API and set its host and port.
 6. Planning Center: a Personal Access Token, the service type id, and PCO Live control permission for that user.
-7. ATEM: give it a fixed IP. The protocol is read-only here and firmware-sensitive.
-8. Lighting: confirm the software's OSC addresses and port.
-9. On the Brain Mac: allow Local Network, Microphone and firewall prompts, and prevent sleep (the Brain also holds a no-idle-sleep assertion). Ad-hoc signing may re-prompt after rebuilds.
-10. A free Apple ID build on the iPhone expires after 7 days.
+7. ATEM: give it a fixed IP. Leave `atem.controlArmed: false` until preview, cut, macro and stream commands have been tried on the real switcher outside a service. The protocol is firmware-sensitive.
+8. Lighting: confirm Lightkey's OSC port and the `/live/{page}/cue/{cue}/activate` address for a cue whose name has spaces, then set `nextAddress` / `previousAddress` only if Lightkey has them. For MIDI, pick the destination and write ProPresenter's channels and notes into `reservedChannels` / `reservedNotes`.
+9. Bonjour discovery: run `dns-sd -B _blackmagic._tcp` and `dns-sd -B _osc._udp` to confirm the ATEM and Lightkey service types; `dns-sd -B _boothbuddy._tcp` shows the Host with its TXT `role`, `id` and `sim`.
+10. One Host only: quit any other Booth Brain Host. Extra Macs launch with `-bbRole remote`.
+11. Main LR stays disarmed (`mixer.allowMain: false`) unless the audio lead asks for it.
+12. On the Brain Mac: allow Local Network, Microphone and firewall prompts, and prevent sleep (the Brain also holds a no-idle-sleep assertion). Ad-hoc signing may re-prompt after rebuilds.
+13. A free Apple ID build on the iPhone expires after 7 days.
+
+## Not yet verified on hardware
+
+Built and tested against the simulators only; confirm on site before relying on it:
+
+- **X32/M32:** the `/meters/2` bus/main block layout, DCA (`/dca/N/...`) and mute group (`/config/mute/N`) addresses, `grp/dca` / `grp/mute` bitmasks (boot warning), the `/xinfo` reply layout, and whether a console at the four-client `/xremote` limit stops sending meters.
+- **ProPresenter 7:** `/v1/presentation/active/{index}/trigger`, `/v1/timers`, `/v1/timers/current`, `/v1/timer/{id}/{op}`, the slide fields of `/v1/presentation/active`, and `GET /version`.
+- **Planning Center:** `/services/v2/me`, Live `toggle_control` / `go_to_next_item` / `go_to_previous_item`, the controller relationship, and `/services/v2/service_types`.
+- **ATEM:** the reliable-send layer (packet ids, ACKs, retransmit, in-order receive), the write commands (preview, program, cut, auto, macro run, stream, record) and the macro, transition, stream and record state parsers, all ported from atem-connection.
+- **Lighting:** Lightkey's address format and name escaping; CoreMIDI destination lookup, note timing and the monitor input.
+- **Discovery and remote:** the `_blackmagic._tcp` and `_osc._udp` service types, HostGuard timing on a real LAN, and Remote Console connections across machines.
