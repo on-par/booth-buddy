@@ -18,6 +18,9 @@ public final class PCOPlanService: PlanService, @unchecked Sendable {
     private var liveSelf: String?
     private var state = PCOState()
     private var controllerName: String?
+    private var controllerId: String?
+    /// The Brain account's own Services person id (from /me), nil until resolved.
+    private var meId: String?
     private var controlDenied = false
     private var lastLink: LinkStatus?
 
@@ -49,6 +52,19 @@ public final class PCOPlanService: PlanService, @unchecked Sendable {
 
     // MARK: Control
 
+    /// Re-reads Live first, then refuses with stale_state unless `expectItemId` is still the current item.
+    public func advance(_ direction: Direction, expectItemId: String?) async throws {
+        if let expectItemId {
+            try await freshLive()
+            let current = locked { state.currentItemId }
+            guard current == expectItemId else {
+                log.debug("advance refused stale expect=\(expectItemId) current=\(current ?? "none")")
+                throw ServiceError("Plan changed; try again", code: .staleState)
+            }
+        }
+        try await advance(direction)
+    }
+
     public func advance(_ direction: Direction) async throws {
         let (client, selfLink) = try controlTarget()
         let action = direction == .next ? "go_to_next_item" : "go_to_previous_item"
@@ -58,7 +74,7 @@ public final class PCOPlanService: PlanService, @unchecked Sendable {
             log.warn("advance failed status=\(e.status)")
             if e.status == 401 || e.status == 403 {
                 await refreshAfterDenied()
-                throw ServiceError("Not the PCO Live controller")
+                throw ServiceError("Not the PCO Live controller", code: .notController)
             }
             throw ServiceError("PCO advance failed (HTTP \(e.status))")
         } catch {
@@ -73,19 +89,76 @@ public final class PCOPlanService: PlanService, @unchecked Sendable {
         if let title { h?.record(FlightDraft(kind: .auto, source: .pco, text: "PCO: \(title)")) }
     }
 
-    public func takeControl() async throws {
+    /// Legacy pco.takeControl: the take path only, never a blind toggle.
+    public func takeControl() async throws { try await control(.take, confirmed: false) }
+
+    /// PCO only offers toggle_control (UNVERIFIED), so the controller is re-read first and the toggle is sent only when it
+    /// moves control the way `action` asks. Unknown own identity = refuse (a toggle could otherwise release).
+    public func control(_ action: PCOControlAction, confirmed: Bool) async throws {
         let (client, selfLink) = try controlTarget()
+        let me = try await resolveMe(client)
+        try await freshLive()
+        let (current, name) = locked { (controllerId, controllerName) }
+        switch action {
+        case .take:
+            if current == me { return }
+            if current != nil && !confirmed {
+                throw ServiceError("\(name ?? "Someone else") controls PCO Live", code: .confirmRequired)
+            }
+        case .release:
+            guard current == me else { throw ServiceError("Not the PCO Live controller", code: .notController) }
+        }
         do {
             try await client.liveAction(selfLink: selfLink, action: "toggle_control")
         } catch let e as PCOHTTPError {
-            log.warn("toggle_control failed status=\(e.status)")
-            throw ServiceError(e.status == 401 || e.status == 403 ? "Not allowed to control PCO Live" : "PCO take control failed (HTTP \(e.status))")
+            log.warn("toggle_control failed action=\(action.rawValue) status=\(e.status)")
+            throw ServiceError(e.status == 401 || e.status == 403 ? "Not allowed to control PCO Live" : "PCO control failed (HTTP \(e.status))")
         } catch {
-            log.warn("toggle_control failed error=\(errorCode(error))")
-            throw ServiceError("PCO take control failed")
+            log.warn("toggle_control failed action=\(action.rawValue) error=\(errorCode(error))")
+            throw ServiceError("PCO control failed")
         }
         locked { controlDenied = false }
-        await pollLive()
+        try await freshLive()
+        let after = locked { controllerId }
+        guard action == .take ? after == me : after != me else {
+            log.warn("toggle_control not confirmed action=\(action.rawValue)")
+            throw ServiceError("PCO Live control did not change")
+        }
+    }
+
+    /// The Brain account's own Services person id (cached).
+    private func resolveMe(_ client: PCOClient) async throws -> String {
+        if let id = locked({ meId }) { return id }
+        do {
+            guard let id = try await client.me()?.id, !id.isEmpty else {
+                log.warn("me lookup returned no person")
+                throw ServiceError("PCO account identity unknown")
+            }
+            locked { meId = id }
+            return id
+        } catch let e as PCOHTTPError {
+            log.warn("me lookup failed status=\(e.status)")
+            throw ServiceError("PCO account identity unknown (HTTP \(e.status))")
+        } catch let e as ServiceError {
+            throw e
+        } catch {
+            log.warn("me lookup failed error=\(errorCode(error))")
+            throw ServiceError("PCO account identity unknown")
+        }
+    }
+
+    /// Live re-read that throws instead of failing soft.
+    private func freshLive() async throws {
+        let (c, url) = locked { (client, liveURL) }
+        guard let c, let url else { throw ServiceError("PCO Live is not available yet") }
+        do {
+            let doc = try await c.live(url: url)
+            mapAndPublish(live: doc)
+            setLink(.init(id: .pco, status: .connected, detail: nil))
+        } catch {
+            reportFailure(error, what: "live")
+            throw ServiceError("PCO Live unreachable" + ((error as? PCOHTTPError).map { " (HTTP \($0.status))" } ?? ""))
+        }
     }
 
     private func controlTarget() throws -> (PCOClient, String) {
@@ -132,6 +205,9 @@ public final class PCOPlanService: PlanService, @unchecked Sendable {
                 if liveSelf == nil { liveSelf = liveURL }
             }
             await publishRoster(client: client, serviceTypeId: serviceTypeId, planId: plan.id)
+            if locked({ meId }) == nil {
+                do { _ = try await resolveMe(client) } catch { log.debug("me not resolved error=\(errorCode(error))") }
+            }
             mapAndPublish(live: nil)
             setLink(.init(id: .pco, status: .connected, detail: nil))
         } catch {
@@ -154,15 +230,8 @@ public final class PCOPlanService: PlanService, @unchecked Sendable {
     }
 
     private func pollLive() async {
-        let (c, url) = locked { (client, liveURL) }
-        guard let c, let url else { return }
-        do {
-            let doc = try await c.live(url: url)
-            mapAndPublish(live: doc)
-            setLink(.init(id: .pco, status: .connected, detail: nil))
-        } catch {
-            reportFailure(error, what: "live")
-        }
+        guard locked({ client != nil && liveURL != nil }) else { return }
+        do { try await freshLive() } catch { log.debug("live poll failed error=\(errorCode(error))") }
     }
 
     private func reportFailure(_ error: Error, what: String) {
@@ -187,6 +256,7 @@ public final class PCOPlanService: PlanService, @unchecked Sendable {
                 currentId = ict.related("item")?.id ?? ict.string("item_id")
                 liveStart = ict.string("live_start_at").flatMap(Self.parseDate)
             }
+            controllerId = liveRes.related("controller")?.id
             controllerName = live.included(liveRes.related("controller")).flatMap {
                 $0.string("name") ?? $0.string("full_name") ?? $0.string("first_name")
             }
@@ -195,10 +265,10 @@ public final class PCOPlanService: PlanService, @unchecked Sendable {
         }
         let items = Self.mapItems(itemRes, plan: planRes, currentId: currentId)
         let idx = items.firstIndex { $0.status == .current }
-        var s = PCOState(serviceLabel: Self.label(planRes), items: items, currentItemId: idx.map { items[$0].id },
+        let s = PCOState(serviceLabel: Self.label(planRes), items: items, currentItemId: idx.map { items[$0].id },
                          currentIndex: idx, liveStartMs: idx == nil ? nil : liveStart,
-                         controllerName: controllerName, canControl: !controlDenied)
-        if live == nil { s.controllerName = state.controllerName ?? controllerName }
+                         controllerName: controllerName, canControl: !controlDenied,
+                         controllerIsMe: meId.map { $0 == controllerId }, controllerId: controllerId)
         let changed = s != state
         state = s
         let h = hub
@@ -207,10 +277,11 @@ public final class PCOPlanService: PlanService, @unchecked Sendable {
     }
 
     private static func mapItems(_ res: [PCOResource], plan: PCOResource?, currentId: String?) -> [PlanItem] {
-        let curIdx = currentId.flatMap { id in res.firstIndex { $0.id == id } }
+        let sorted = res.sorted { ($0.int("sequence") ?? 0) < ($1.int("sequence") ?? 0) }
+        let curIdx = currentId.flatMap { id in sorted.firstIndex { $0.id == id } }
         var t: Int64? = plan?.string("sort_date").flatMap(parseDate)
         var out: [PlanItem] = []
-        for (i, r) in res.sorted(by: { ($0.int("sequence") ?? 0) < ($1.int("sequence") ?? 0) }).enumerated() {
+        for (i, r) in sorted.enumerated() {
             let kind: PlanItemKind
             switch r.string("item_type") {
             case "song": kind = .song
