@@ -23,10 +23,6 @@ extension Smoke {
         ("atem-macro", atemMacro), ("atem-stream-guard", atemStreamGuard), ("atem-disarmed", atemDisarmed),
     ]
 
-    static func expectOK(_ ack: Ack?, _ what: String) throws {
-        try require(ack?.ok == true, "\(what): \(ack?.code ?? "no ack") \(ack?.error ?? "")")
-    }
-
     /// Reset + console client. Waits out the router's 300 ms same-command dedupe window from the previous case.
     static func atemSetup(_ ctx: Ctx) async throws -> (Debug, SmokeClient, ATEMState) {
         let dbg = Debug(ctx: ctx)

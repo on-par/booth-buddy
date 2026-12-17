@@ -26,10 +26,6 @@ extension Smoke {
         await c.command(.lightingTrigger(LightingTrigger(cueId: cueId)))
     }
 
-    static func expectOK(_ ack: Ack?, _ what: String) throws {
-        try require(ack?.ok == true, "\(what): ok=\(ack?.ok.description ?? "no ack") code=\(ack?.code ?? "nil") \(ack?.error ?? "")")
-    }
-
     // MARK: lx-osc-address
 
     static func lxOSCAddress(_ ctx: Ctx) async throws -> String {

@@ -14,6 +14,10 @@ extension Smoke {
         try require(!ack.ok && ack.code == code.rawValue, "\(what): ok=\(ack.ok) code=\(ack.code ?? "nil"), expected \(code.rawValue)")
     }
 
+    static func expectOK(_ ack: Ack?, _ what: String) throws {
+        try require(ack?.ok == true, "\(what): ok=\(ack?.ok.description ?? "no ack") code=\(ack?.code ?? "nil") \(ack?.error ?? "")")
+    }
+
     static func consoleClient(_ ctx: Ctx, _ name: String = "Smoke Console") async throws -> SmokeClient {
         let c = SmokeClient(name: name, ctx: ctx, role: "console")
         do { _ = try await c.connectPaired(ctx) } catch { c.close(); throw error }
