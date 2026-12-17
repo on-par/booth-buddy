@@ -1,10 +1,10 @@
 // boothsmoke <case|all> --host 127.0.0.1 --port 7777 --http-port 7778 --code 000000
-// Cases live in SmokeCases.swift (frozen legacy set) and Cases/*.swift (one file per area).
+// Cases live in SmokeCases.swift (the original set) and Cases/*.swift (one file per area).
 import Foundation
 
 setvbuf(stdout, nil, _IOLBF, 0)
 
-/// Every case in run order: the frozen legacy cases first, then core, then each area's cases, restarts last.
+/// Every case in run order: the original cases first, then core, then each area's cases, restarts last.
 let registry: [Smoke.Case] = Smoke.all + Smoke.coreCases + Smoke.presentationCases + Smoke.planCases
     + Smoke.lightingCases + Smoke.mixerCases + Smoke.switcherCases + Smoke.configCases + Smoke.remoteCases
     + Smoke.coreLastCases
