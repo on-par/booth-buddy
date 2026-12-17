@@ -1,9 +1,9 @@
 // LANE B. X32 simulator on 127.0.0.1 UDP. Behaves like a console: answers queries, applies sets, echoes to OTHER
-// /xremote subscribers, streams /meters/1 blobs, answers /info. The talkback strip is seeded DELIBERATELY
-// UNMUTED and routed to LR so Brain boot must fix it.
+// /xremote subscribers, streams /meters/1 and /meters/2 blobs, answers /info. The talkback strip is seeded
+// DELIBERATELY UNMUTED and routed to LR so Brain boot must fix it.
 import Foundation
 
-public final class SimX32Server: SimConsoleDebug, @unchecked Sendable {
+public final class SimX32Server: SimConsoleDebug, DebugRouteProvider, @unchecked Sendable {
     private struct Sub { let peer: UDPServer.Peer; var lastMono: Int64 }
 
     private let port: UInt16
@@ -15,7 +15,10 @@ public final class SimX32Server: SimConsoleDebug, @unchecked Sendable {
     // queue-confined
     private var params: [String: OSCArgument] = [:]
     private var xremote: [String: Sub] = [:]
+    /// Key "peerId|block", block = "/meters/1" or "/meters/2".
     private var meterSubs: [String: Sub] = [:]
+    /// Arrival times of sets per address since the last reset (debug: write pacing).
+    private var setLog: [String: [Int64]] = [:]
     private var meterTimer: DispatchSourceTimer?
     private let startMono = MonotonicClock.nowMs()
 
@@ -87,13 +90,39 @@ public final class SimX32Server: SimConsoleDebug, @unchecked Sendable {
             params[base + "/config/name"] = .string(names[ch] ?? String(format: "Ch %02d", ch))
             params[base + "/mix/on"] = .int(open.contains(ch) ? 1 : 0)
             params[base + "/mix/fader"] = .float(0.7)
+            params[base + "/grp/dca"] = .int(0)
+            params[base + "/grp/mute"] = .int(0)
         }
+        for a in 1...8 {
+            let base = String(format: "/auxin/%02d", a)
+            params[base + "/config/name"] = .string(a == 1 ? "Playback L/R" : String(format: "Aux %02d", a))
+            params[base + "/mix/on"] = .int(a == 1 ? 1 : 0)
+            params[base + "/mix/fader"] = .float(0.6)
+            params[base + "/mix/st"] = .int(1)
+            params[base + "/mix/mono"] = .int(0)
+            params[base + "/grp/dca"] = .int(0)
+            params[base + "/grp/mute"] = .int(0)
+        }
+        let busNames = [1: "Drums IEM", 2: "Bass IEM", 3: "Keys IEM", 4: "Gtr IEM", 5: "Vox 1 IEM", 6: "Vox 2 IEM",
+                        7: "Pastor IEM", 8: "Booth"]
         for b in 1...16 {
-            let base = String(format: "/bus/%02d/mix", b)
-            params[base + "/st"] = .int(0)
-            params[base + "/mono"] = .int(0)
-            params[base + "/on"] = .int(1)
+            let base = String(format: "/bus/%02d", b)
+            params[base + "/config/name"] = .string(busNames[b] ?? String(format: "Bus %02d", b))
+            params[base + "/mix/st"] = .int(0)
+            params[base + "/mix/mono"] = .int(0)
+            params[base + "/mix/on"] = .int(1)
+            params[base + "/mix/fader"] = .float(0.75)
         }
+        let dcaNames = [1: "Band", 2: "Vocals", 3: "Speech"]
+        for d in 1...8 {
+            params["/dca/\(d)/config/name"] = .string(dcaNames[d] ?? "DCA \(d)")
+            params["/dca/\(d)/on"] = .int(1)
+            params["/dca/\(d)/fader"] = .float(0.75)
+        }
+        for g in 1...6 { params["/config/mute/\(g)"] = .int(0) }
+        params["/main/st/config/name"] = .string("Main LR")
+        params["/main/st/mix/on"] = .int(1)
+        params["/main/st/mix/fader"] = .float(0.75)
         // Talkback strip: deliberately unmuted and on LR. Brain boot must fix this.
         params[strip + "/config/name"] = .string("Talkback")
         params[strip + "/mix/on"] = .int(1)
@@ -116,7 +145,9 @@ public final class SimX32Server: SimConsoleDebug, @unchecked Sendable {
         case "/xremote":
             xremote[peer.id] = Sub(peer: peer, lastMono: now)
         case "/meters":
-            if m.arguments.first?.stringValue == "/meters/1" { meterSubs[peer.id] = Sub(peer: peer, lastMono: now) }
+            if let block = m.arguments.first?.stringValue, block == "/meters/1" || block == "/meters/2" {
+                meterSubs[peer.id + "|" + block] = Sub(peer: peer, lastMono: now)
+            }
         case "/info":
             let info = OSCMessage("/info", [.string("V2.07"), .string("osc-server"), .string("X32"), .string("4.06")])
             peer.send(info.encoded())
@@ -146,6 +177,9 @@ public final class SimX32Server: SimConsoleDebug, @unchecked Sendable {
         case .blob: return
         }
         params[m.address] = value
+        var times = setLog[m.address] ?? []
+        if times.count < 1000 { times.append(MonotonicClock.nowMs()) }
+        setLog[m.address] = times
         echo(m.address, value, except: peer.id)
     }
 
@@ -163,22 +197,70 @@ public final class SimX32Server: SimConsoleDebug, @unchecked Sendable {
         meterSubs = meterSubs.filter { now - $0.value.lastMono < 10_000 }
         guard !meterSubs.isEmpty else { return }
         let t = Double(now - startMono) / 1000
-        var blob = Data()
-        let count: Int32 = 96
-        withUnsafeBytes(of: count.littleEndian) { blob.append(contentsOf: $0) }
-        for i in 0..<Int(count) {
-            var level: Float = 0
-            if i < 32 {
-                let base = String(format: "/ch/%02d", i + 1)
-                if params[base + "/mix/on"]?.doubleValue == 1 {
-                    let fader = params[base + "/mix/fader"]?.doubleValue ?? 0.7
-                    let wave = abs(sin(t * (0.7 + Double(i) * 0.13) + Double(i)))
-                    level = Float(fader * (0.02 + 0.3 * wave) * Double.random(in: 0.9...1.1))
+        func on(_ a: String) -> Bool { params[a]?.doubleValue == 1 }
+        func wave(_ i: Int) -> Double { abs(sin(t * (0.7 + Double(i) * 0.13) + Double(i))) * Double.random(in: 0.9...1.1) }
+        var ch = [Float](repeating: 0, count: 32)
+        for i in 0..<32 {
+            let base = String(format: "/ch/%02d", i + 1)
+            if on(base + "/mix/on") {
+                ch[i] = Float((params[base + "/mix/fader"]?.doubleValue ?? 0.7) * (0.02 + 0.3 * wave(i)))
+            }
+        }
+        // /meters/1: 96 values, the 32 input channels first (the rest stays 0 here).
+        let m1 = OSCMessage("/meters/1", [.blob(Self.blob(ch + [Float](repeating: 0, count: 64)))]).encoded()
+        // /meters/2: 49 values: bus 1-16, matrix 1-6, main L, main R, mono, then gain reduction (0 here).
+        var m2 = [Float](repeating: 0, count: 49)
+        let mix = ch.max() ?? 0
+        for b in 0..<16 where on(String(format: "/bus/%02d/mix/on", b + 1)) {
+            m2[b] = Float(Double(mix) * (params[String(format: "/bus/%02d/mix/fader", b + 1)]?.doubleValue ?? 0.75))
+        }
+        if on("/main/st/mix/on") {
+            let f = params["/main/st/mix/fader"]?.doubleValue ?? 0.75
+            m2[22] = Float(Double(mix) * f * Double.random(in: 0.9...1.1))
+            m2[23] = Float(Double(mix) * f * Double.random(in: 0.9...1.1))
+        }
+        let m2Data = OSCMessage("/meters/2", [.blob(Self.blob(m2))]).encoded()
+        for (key, s) in meterSubs { s.peer.send(key.hasSuffix("|/meters/2") ? m2Data : m1) }
+    }
+
+    /// int32 LE count followed by float32 LE values.
+    private static func blob(_ values: [Float]) -> Data {
+        var d = Data()
+        withUnsafeBytes(of: Int32(values.count).littleEndian) { d.append(contentsOf: $0) }
+        for v in values { withUnsafeBytes(of: v.bitPattern.littleEndian) { d.append(contentsOf: $0) } }
+        return d
+    }
+
+    // MARK: Debug routes (sim only)
+
+    public func registerDebugRoutes(_ server: MiniHTTPServer) {
+        // Runs addresses (comma separated) through X32WritePolicy. Optional strip=auxin/07 and allowMain=1 build the
+        // policy for another configuration, so every spelling of the strip can be checked here.
+        server.route("GET", "/debug/x32/policy") { [weak self] req in
+            guard let self else { return .notFound }
+            let strip = req.query["strip"].map { "/" + $0.trimmingCharacters(in: CharacterSet(charactersIn: "/")) } ?? self.strip
+            let policy = X32WritePolicy(talkbackStrip: strip, allowMain: DebugRoutes.flag(req.query["allowMain"]))
+            var results: [String: String] = [:]
+            for a in (req.query["a"] ?? "").split(separator: ",").map(String.init) where !a.isEmpty {
+                switch policy.check(a) {
+                case .allow: results[a] = "allow"
+                case .talkback: results[a] = "deny:talkback"
+                case .deny(let why): results[a] = "deny:" + why
                 }
             }
-            withUnsafeBytes(of: level.bitPattern.littleEndian) { blob.append(contentsOf: $0) }
+            return DebugRoutes.jsonObject(["strip": strip, "results": results])
         }
-        let data = OSCMessage("/meters/1", [.blob(blob)]).encoded()
-        for (_, s) in meterSubs { s.peer.send(data) }
+        // Set arrival times for one address since the last reset.
+        server.route("GET", "/debug/x32/setlog") { [weak self] req in
+            guard let self, let a = req.query["address"] else { return .text("missing address", status: 400) }
+            let times = self.queue.sync { self.setLog[a] ?? [] }
+            let gaps = zip(times.dropFirst(), times).map { Int($0 - $1) }
+            return DebugRoutes.jsonObject(["address": a, "count": times.count, "gaps": gaps])
+        }
+        server.route("POST", "/debug/x32/setlog/reset") { [weak self] _ in
+            guard let self else { return .notFound }
+            self.queue.sync { self.setLog.removeAll() }
+            return DebugRoutes.jsonObject(["ok": true])
+        }
     }
 }
