@@ -93,6 +93,8 @@ final class ATEMClient: @unchecked Sendable {
         established = false
         sessionId = 0
         lastRemoteId = 0
+        // A new session numbers its reliable packets from 1 again; a stale id would never be ACKed.
+        nextSendId = 1
         outOfOrder = [:]
         failInFlight("handshake")
         attemptStart = now()

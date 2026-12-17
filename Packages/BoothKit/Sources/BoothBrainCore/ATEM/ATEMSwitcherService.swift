@@ -47,11 +47,18 @@ public final class ATEMSwitcherService: SwitcherService, @unchecked Sendable {
     }
 
     public func stop() {
-        client?.stop(); client = nil
-        queue.async { [self] in publishTimer?.cancel(); publishTimer = nil }
+        queue.async { [self] in
+            client?.stop(); client = nil
+            publishTimer?.cancel(); publishTimer = nil
+        }
     }
 
     private static func nowMs() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+
+    /// Source ids are 16-bit on the wire; anything else would be truncated onto a different input.
+    static func checkSource(_ input: Int) throws {
+        guard (0...0xFFFF).contains(input) else { throw ServiceError("Input \(input) is not a switcher source") }
+    }
 
     private func startNative(_ hub: BrainHub) {
         hub.publish(link: LinkStatus(id: .atem, status: .connecting, detail: "ATEM connecting"))
@@ -75,11 +82,14 @@ public final class ATEMSwitcherService: SwitcherService, @unchecked Sendable {
     // MARK: Commands
 
     public func setPreview(input: Int) async throws {
-        try await write("atem.setPreview", [.setPreview(source: input)], check: { _ in }, readBack: { $0.previewInput == input })
+        try await write("atem.setPreview", [.setPreview(source: input)], check: { _ in
+            try Self.checkSource(input)
+        }, readBack: { $0.previewInput == input })
     }
 
     public func setProgram(input: Int, expectProgram: Int?) async throws {
         try await write("atem.setProgram", [.setProgram(source: input)], check: { s in
+            try Self.checkSource(input)
             try Self.expect(expectProgram, s.programInput, "program")
         }, readBack: { $0.programInput == input })
     }
