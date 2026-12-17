@@ -190,10 +190,15 @@ public struct LightingState: Codable, Equatable, Sendable {
     public var lastSentBy: String?
     /// Observe-only input (e.g. MIDI monitor). Never forwarded anywhere.
     public var observed: LightObserved?
+    /// True when the Brain has a next / previous address configured (clients show those buttons only then).
+    public var nextConfigured: Bool?
+    public var previousConfigured: Bool?
     public init(cues: [LightCue] = [], lastCueId: String? = nil, lastSentMs: Int64? = nil, confirmed: Bool = false,
-                lastAction: String? = nil, lastSentBy: String? = nil, observed: LightObserved? = nil) {
+                lastAction: String? = nil, lastSentBy: String? = nil, observed: LightObserved? = nil,
+                nextConfigured: Bool? = nil, previousConfigured: Bool? = nil) {
         self.cues = cues; self.lastCueId = lastCueId; self.lastSentMs = lastSentMs; self.confirmed = confirmed
         self.lastAction = lastAction; self.lastSentBy = lastSentBy; self.observed = observed
+        self.nextConfigured = nextConfigured; self.previousConfigured = previousConfigured
     }
 }
 
