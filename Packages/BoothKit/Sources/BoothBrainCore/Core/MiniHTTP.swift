@@ -51,7 +51,8 @@ public final class MiniHTTPServer: @unchecked Sendable {
         if loopbackOnly, let p = NWEndpoint.Port(rawValue: port) {
             params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: p)
         }
-        let l = try NWListener(using: params, on: NWEndpoint.Port(rawValue: port) ?? .any)
+        // requiredLocalEndpoint already carries the port; passing `on:` as well fails with EINVAL.
+        let l = loopbackOnly ? try NWListener(using: params) : try NWListener(using: params, on: NWEndpoint.Port(rawValue: port) ?? .any)
         l.newConnectionHandler = { [weak self] c in self?.accept(c) }
         l.stateUpdateHandler = { [weak self] st in
             if case .failed(let e) = st { self?.log.warn("http listener failed port=\(self?.port ?? 0) error=\(errorCode(e))") }

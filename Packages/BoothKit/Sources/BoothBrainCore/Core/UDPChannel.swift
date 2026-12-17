@@ -115,7 +115,9 @@ public final class UDPServer: @unchecked Sendable {
         if loopbackOnly, let p = NWEndpoint.Port(rawValue: port) {
             params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: p)
         }
-        let l = try NWListener(using: params, on: NWEndpoint.Port(rawValue: port) ?? .any)
+        // requiredLocalEndpoint already carries the port; passing `on:` as well fails with EINVAL.
+        let l = loopbackOnly ? try NWListener(using: params)
+                             : try NWListener(using: params, on: NWEndpoint.Port(rawValue: port) ?? .any)
         l.newConnectionHandler = { [weak self] conn in
             guard let self else { return }
             let peer = Peer(conn)

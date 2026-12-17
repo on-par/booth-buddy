@@ -53,14 +53,73 @@ public final class WSClient: @unchecked Sendable {
         self.init(endpoint: .hostPort(host: NWEndpoint.Host(host), port: p), queue: queue)
     }
 
+    private var resolver: NWConnection?
+
     public func connect() {
         queue.async { [self] in
-            guard connection == nil, !closed else { return }
-            let conn = NWConnection(to: endpoint, using: WSParameters.make())
-            connection = conn
-            conn.stateUpdateHandler = { [weak self] state in self?.handle(state: state, conn: conn) }
-            conn.start(queue: queue)
+            guard connection == nil, resolver == nil, !closed else { return }
+            switch endpoint {
+            case .url:
+                open(endpoint)
+            case .hostPort(let host, let port):
+                open(WSClient.urlEndpoint(host: host, port: port))
+            default:
+                resolveThenOpen(endpoint)
+            }
         }
+    }
+
+    /// NWProtocolWebSocket only completes the client upgrade for `.url` endpoints, so every endpoint is
+    /// normalised to ws://host:port/.
+    static func urlEndpoint(host: NWEndpoint.Host, port: NWEndpoint.Port) -> NWEndpoint {
+        let h: String
+        switch host {
+        case .ipv4(let a): h = "\(a)".components(separatedBy: "%").first ?? "\(a)"
+        case .ipv6(let a): h = "[" + "\(a)".replacingOccurrences(of: "%", with: "%25") + "]"
+        case .name(let n, _): h = n
+        @unknown default: h = "\(host)"
+        }
+        if let url = URL(string: "ws://\(h):\(port.rawValue)/") { return .url(url) }
+        return .hostPort(host: host, port: port)
+    }
+
+    /// Resolves a Bonjour service endpoint to an IPv4 host:port with a plain TCP probe, then opens the socket.
+    private func resolveThenOpen(_ ep: NWEndpoint) {
+        let params = NWParameters.tcp
+        if let ip = params.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options { ip.version = .v4 }
+        let r = NWConnection(to: ep, using: params)
+        resolver = r
+        r.stateUpdateHandler = { [weak self] st in
+            guard let self, r === self.resolver else { return }
+            switch st {
+            case .ready:
+                let remote = r.currentPath?.remoteEndpoint
+                self.resolver = nil
+                r.stateUpdateHandler = nil
+                r.cancel()
+                if case .hostPort(let host, let port)? = remote, !self.closed {
+                    self.open(WSClient.urlEndpoint(host: host, port: port))
+                } else {
+                    self.log.warn("ws resolve gave no host:port endpoint=\(ep)")
+                    self.onEvent?(.disconnected(reason: "resolve_failed"))
+                }
+            case .failed(let e), .waiting(let e):
+                self.log.debug("ws resolve failed endpoint=\(ep) error=\(errorCode(e))")
+                self.resolver = nil
+                r.stateUpdateHandler = nil
+                r.cancel()
+                self.onEvent?(.disconnected(reason: "unreachable"))
+            default: break
+            }
+        }
+        r.start(queue: queue)
+    }
+
+    private func open(_ ep: NWEndpoint) {
+        let conn = NWConnection(to: ep, using: WSParameters.make())
+        connection = conn
+        conn.stateUpdateHandler = { [weak self] state in self?.handle(state: state, conn: conn) }
+        conn.start(queue: queue)
     }
 
     private func handle(state: NWConnection.State, conn: NWConnection) {
@@ -137,6 +196,7 @@ public final class WSClient: @unchecked Sendable {
     public func close() {
         queue.async { [self] in
             closed = true
+            resolver?.cancel(); resolver = nil
             finish(reason: "cancelled")
         }
     }

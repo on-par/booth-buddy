@@ -1,26 +1,94 @@
-// LANE J owns the body. Frozen surface: public init(model:) and init(). STUB.
+// Root view: Connect screen until a session exists, then the NavigationStack. Overlays the disconnect banner and
+// the newest critical alert.
 import SwiftUI
 import BoothDesign
+import BoothProtocol
 
 public struct BoothBuddyRoot: View {
     @State private var model: AppModel
     @State private var path: [Route] = []
+    @State private var didScreenshotRoute = false
+    @Environment(\.scenePhase) private var scenePhase
 
     public init() { _model = State(initialValue: AppModel()) }
     public init(model: AppModel) { _model = State(initialValue: model) }
 
-    public var body: some View {
-        NavigationStack(path: $path) {
-            CommandCenterView()
-                .navigationDestination(for: Route.self) { route in
-                    switch route {
-                    case .audio: AudioTalkbackView()
-                    case .serviceFlow: ServiceFlowView()
-                    }
-                }
+    private var showConnect: Bool {
+        switch model.connection {
+        case .connected: return false
+        case .connecting: return !model.hasSession
+        default: return true
         }
+    }
+
+    public var body: some View {
+        ZStack {
+            if showConnect {
+                ConnectView()
+            } else {
+                NavigationStack(path: $path) {
+                    CommandCenterView()
+                        .navigationDestination(for: Route.self) { route in
+                            switch route {
+                            case .audio: AudioTalkbackView()
+                            case .serviceFlow: ServiceFlowView()
+                            }
+                        }
+                }
+            }
+        }
+        .overlay(alignment: .top) { overlays }
         .environment(model)
         .preferredColorScheme(.dark)
         .tint(Theme.Palette.accent)
+        .task { model.start() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { model.sceneBecameInactive() }
+        }
+        .onChange(of: model.isConnected, initial: true) { _, connected in
+            if connected { applyScreenshotRoute() }
+        }
+    }
+
+    @ViewBuilder private var overlays: some View {
+        VStack(spacing: Theme.Space.xs) {
+            if let banner = model.banner {
+                Label(banner, systemImage: "wifi.slash")
+                    .font(Theme.Font.callout.weight(.semibold))
+                    .foregroundStyle(Theme.Palette.canvas)
+                    .padding(.horizontal, Theme.Space.s)
+                    .padding(.vertical, Theme.Space.xs)
+                    .frame(maxWidth: .infinity)
+                    .background(Theme.Palette.warning, in: RoundedRectangle(cornerRadius: Theme.Radius.tile, style: .continuous))
+            }
+            if let alert = model.alerts.last(where: { $0.level == .critical }) {
+                Button { model.dismissAlert(alert.id) } label: {
+                    Label(alert.text, systemImage: "exclamationmark.triangle.fill")
+                        .font(Theme.Font.callout.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.leading)
+                        .padding(.horizontal, Theme.Space.s)
+                        .padding(.vertical, Theme.Space.xs)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Theme.Palette.live, in: RoundedRectangle(cornerRadius: Theme.Radius.tile, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Dismiss alert")
+            }
+        }
+        .padding(.horizontal, Theme.Space.gutter)
+        .padding(.top, Theme.Space.xxs)
+    }
+
+    private func applyScreenshotRoute() {
+        guard !didScreenshotRoute else { return }
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "-bbRoute"), args.indices.contains(i + 1) else { return }
+        didScreenshotRoute = true
+        switch args[i + 1] {
+        case "audio": path.append(.audio)
+        case "serviceFlow": path.append(.serviceFlow)
+        default: break
+        }
     }
 }

@@ -5,6 +5,8 @@ import Foundation
 import Observation
 import BoothProtocol
 import BoothSupport
+import BoothTransport
+import Network
 
 public enum ConnectionState: Equatable, Sendable {
     case searching
@@ -84,6 +86,36 @@ public final class AppModel {
     public var alerts: [AppAlert] = []
     public var me: Peer
 
+    /// True once a welcome has been received for the current Brain (keeps the UI up while reconnecting).
+    var hasSession = false
+
+    @ObservationIgnored private var started = false
+    @ObservationIgnored private var conn: BrainConnection?
+    @ObservationIgnored private var browser: BrainBrowser?
+    @ObservationIgnored private var audio: AudioSessionController?
+    @ObservationIgnored private var player: ListenPlayer?
+    @ObservationIgnored private var pttCtl: PTTController?
+    @ObservationIgnored private var autoConnectDone = false
+    @ObservationIgnored private var currentEndpoint: NWEndpoint?
+    @ObservationIgnored private var currentBrainKey: String?
+    @ObservationIgnored private var pendingCodes: [String] = []
+    @ObservationIgnored private var currentCode = "000000"
+    @ObservationIgnored private var openChatId: String?
+    @ObservationIgnored private var exportToken = 0
+    @ObservationIgnored private var pendingExport: CheckedContinuation<URL?, Never>?
+    @ObservationIgnored private var listenFormat: ListenState?
+    @ObservationIgnored private var tickTimer: Timer?
+    @ObservationIgnored private let log = Log("AppModel")
+    @ObservationIgnored private let defaults = UserDefaults.standard
+
+    private enum Key {
+        static let clientId = "bb.clientId"
+        static let pairCode = "bb.pairCode"
+        static let lastBrain = "bb.lastBrain"
+        static let lastHost = "bb.lastManualHost"
+        static let lastPort = "bb.lastManualPort"
+    }
+
     /// - Parameter preview: true fills everything from SampleData and never touches the network or audio.
     public init(preview: Bool = false) {
         self.snapshot = SampleData.snapshot()
@@ -92,17 +124,346 @@ public final class AppModel {
         if preview {
             connection = .connected(name: "Booth Mac")
             simMode = true
+            hasSession = true
             meters = SampleData.mixer.channels.map { $0.muted ? 0 : 0.6 }
             chats = ["booth": SampleData.chat()]
             unread = ["booth": 2]
             flight = SampleData.flight()
             listen = ListenState(active: true, mixId: "foh")
             listenDelayMs = 300
+        } else {
+            self.me = Peer(clientId: AppModel.persistentClientId(defaults), name: "Producer", role: "producer", online: true)
         }
     }
 
+    private static func persistentClientId(_ d: UserDefaults) -> String {
+        if let id = d.string(forKey: Key.clientId), !id.isEmpty { return id }
+        let id = UUID().uuidString
+        d.set(id, forKey: Key.clientId)
+        return id
+    }
+
     /// Starts discovery and auto-connect. Call once from the root view.
-    public func start() {}
+    public func start() {
+        guard !started else { return }
+        started = true
+        setUpAudio()
+        setUpConnection()
+
+        let b = BrainBrowser()
+        b.onChange = { [weak self] list in
+            guard let self else { return }
+            self.discovered = list
+            self.autoConnectIfPossible()
+        }
+        browser = b
+        b.start()
+
+        let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+        RunLoop.main.add(t, forMode: .common)
+        tickTimer = t
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.autoConnectFallback() }
+    }
+
+    // MARK: Setup
+
+    private func setUpAudio() {
+        let a = AudioSessionController()
+        audio = a
+        outputRouteOK = a.outputRouteOK
+        outputRouteName = a.outputRouteName
+        switch a.micPermissionGranted {
+        case .some(true): micPermission = .granted
+        case .some(false): micPermission = .denied
+        case .none: micPermission = .undetermined
+        }
+        a.onRouteChange = { [weak self] in
+            guard let self, let a = self.audio else { return }
+            self.outputRouteOK = a.outputRouteOK
+            self.outputRouteName = a.outputRouteName
+            if self.listen.active && !a.outputRouteOK { self.stopListening() }
+            self.pttRelease()
+        }
+        a.onInterruption = { [weak self] in self?.pttRelease() }
+
+        player = ListenPlayer()
+        let ctl = PTTController(
+            send: { [weak self] msg in self?.conn?.send(msg) },
+            sendBinary: { [weak self] data in self?.conn?.sendBinary(data) },
+            capture: TalkbackCapture())
+        ctl.myClientId = me.clientId
+        ctl.onUIState = { [weak self] s in self?.pttUI = s }
+        ctl.onLocalAlert = { [weak self] text in self?.appendAlert(AppAlert(level: .critical, text: text)) }
+        pttCtl = ctl
+    }
+
+    private func setUpConnection() {
+        let c = BrainConnection(hello: makeHello(currentCode))
+        c.onEvent = { [weak self] event in self?.handle(event) }
+        conn = c
+    }
+
+    private func makeHello(_ code: String) -> Hello {
+        Hello(clientId: me.clientId, name: me.name, role: me.role, code: code)
+    }
+
+    // MARK: Connecting
+
+    private func autoConnectIfPossible() {
+        guard !autoConnectDone, !discovered.isEmpty else { return }
+        let last = defaults.string(forKey: Key.lastBrain)
+        if let last, let match = discovered.first(where: { $0.serviceName == last || $0.name == last }) {
+            connect(to: match)
+        } else if discovered.count == 1 {
+            connect(to: discovered[0])
+        }
+    }
+
+    private func autoConnectFallback() {
+        guard !autoConnectDone else { return }
+        #if targetEnvironment(simulator)
+        log.info("no brain discovered, using loopback host=127.0.0.1")
+        connectManual(host: "127.0.0.1", port: WSParameters.defaultPort)
+        #else
+        if let host = defaults.string(forKey: Key.lastHost), !host.isEmpty {
+            let port = UInt16(clamping: defaults.integer(forKey: Key.lastPort))
+            log.info("no brain discovered, retrying last manual host")
+            connectManual(host: host, port: port == 0 ? WSParameters.defaultPort : port)
+        }
+        #endif
+    }
+
+    public func connect(to brain: DiscoveredBrain) {
+        let endpoint: NWEndpoint
+        if let service = brain.serviceName {
+            endpoint = .service(name: service, type: WSParameters.bonjourType, domain: "local", interface: nil)
+            defaults.set(service, forKey: Key.lastBrain)
+        } else if let host = brain.host {
+            let p = NWEndpoint.Port(rawValue: brain.port ?? WSParameters.defaultPort) ?? NWEndpoint.Port(integerLiteral: WSParameters.defaultPort)
+            endpoint = .hostPort(host: NWEndpoint.Host(host), port: p)
+        } else {
+            log.warn("connect ignored: brain has no endpoint")
+            return
+        }
+        beginConnect(endpoint: endpoint, key: brain.id)
+    }
+
+    public func connectManual(host: String, port: UInt16) {
+        let h = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !h.isEmpty else { return }
+        let p = NWEndpoint.Port(rawValue: port) ?? NWEndpoint.Port(integerLiteral: WSParameters.defaultPort)
+        defaults.set(h, forKey: Key.lastHost)
+        defaults.set(Int(port), forKey: Key.lastPort)
+        beginConnect(endpoint: .hostPort(host: NWEndpoint.Host(h), port: p), key: "\(h):\(port)")
+    }
+
+    private func beginConnect(endpoint: NWEndpoint, key: String) {
+        autoConnectDone = true
+        if currentBrainKey != key { hasSession = false }
+        currentBrainKey = key
+        currentEndpoint = endpoint
+        connection = .connecting
+        var codes: [String] = []
+        if let stored = defaults.string(forKey: Key.pairCode), !stored.isEmpty { codes.append(stored) }
+        if !codes.contains("000000") { codes.append("000000") }
+        currentCode = codes.removeFirst()
+        pendingCodes = codes
+        conn?.updateHello(makeHello(currentCode))
+        conn?.connect(endpoint: endpoint)
+    }
+
+    public func submitPairingCode(_ code: String) {
+        let c = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !c.isEmpty, let endpoint = currentEndpoint else { return }
+        defaults.set(c, forKey: Key.pairCode)
+        currentCode = c
+        pendingCodes = []
+        connection = .connecting
+        conn?.updateHello(makeHello(c))
+        conn?.connect(endpoint: endpoint)
+    }
+
+    // MARK: Event reduction
+
+    private func handle(_ event: BrainConnection.Event) {
+        switch event {
+        case .connecting:
+            if case .offline = connection { break }
+            if case .needsPairing = connection { break }
+            connection = .connecting
+        case .welcome(let w):
+            handleWelcome(w)
+        case .message(let m):
+            reduce(m)
+        case .binary(let data):
+            handleBinary(data)
+        case .rejected(let reason):
+            switch reason {
+            case .badCode:
+                if !pendingCodes.isEmpty, let endpoint = currentEndpoint {
+                    currentCode = pendingCodes.removeFirst()
+                    conn?.updateHello(makeHello(currentCode))
+                    conn?.connect(endpoint: endpoint)
+                } else {
+                    hasSession = false
+                    connection = .needsPairing
+                }
+            case .badVersion:
+                hasSession = false
+                connection = .offline(reason: "Booth Brain uses an incompatible version")
+            }
+        case .disconnected(let reason):
+            handleDisconnect(reason: reason)
+        }
+    }
+
+    private func handleWelcome(_ w: Welcome) {
+        defaults.set(currentCode, forKey: Key.pairCode)
+        hasSession = true
+        banner = nil
+        simMode = w.simMode
+        snapshot = w.snapshot
+        config = w.config
+        meters = []
+        ptt = w.snapshot.ptt
+        clockOffsetMs = conn?.clockOffsetMs ?? (w.serverTimeMs - nowMs())
+        connection = .connected(name: w.brainName)
+        if selectedTargetId != "all", !config.talkTargets.contains(where: { $0.id == selectedTargetId }),
+           let first = config.talkTargets.first { selectedTargetId = first.id }
+        if !config.listenMixes.contains(where: { $0.id == selectedMixId }), let first = config.listenMixes.first {
+            selectedMixId = first.id
+        }
+        // A new session has no listen subscription.
+        listen = ListenState()
+        listenFormat = nil
+        listenDelayMs = nil
+        pttCtl?.handle(state: w.snapshot.ptt)
+        send(.chatHistory(ChatHistoryRequest(channelId: "booth")))
+        send(.flightList)
+    }
+
+    private func handleDisconnect(reason: String) {
+        pttCtl?.connectionLost()
+        stopListeningLocally()
+        if hasSession {
+            banner = "Disconnected — talkback auto-muted by Booth Brain"
+            connection = .connecting
+        } else if case .needsPairing = connection {
+            // keep
+        } else {
+            connection = .offline(reason: "Can't reach Booth Brain (\(reason))")
+        }
+    }
+
+    private func reduce(_ m: ServerMessage) {
+        switch m {
+        case .welcome, .helloRejected, .pong:
+            break
+        case .ack(let a):
+            if !a.ok { appendAlert(AppAlert(level: .warn, text: a.error ?? "Command failed")) }
+        case .mixerState(let s): snapshot.mixer = s
+        case .mixerMeters(let s): meters = s.l
+        case .ppState(let s): snapshot.pp = s
+        case .pcoState(let s): snapshot.pco = s
+        case .teamState(let s): snapshot.team = s
+        case .atemState(let s): snapshot.atem = s
+        case .lightingState(let s): snapshot.lighting = s
+        case .links(let l): snapshot.links = l.links
+        case .presence(let p): snapshot.presence = p.peers
+        case .listenState(let s): handleListenState(s)
+        case .pttState(let s):
+            ptt = s
+            snapshot.ptt = s
+            pttCtl?.handle(state: s)
+        case .pttDenied(let d):
+            pttCtl?.handleDenied(pressId: d.pressId, reason: d.reason)
+        case .chatMessage(let msg):
+            var list = chats[msg.channelId] ?? []
+            guard !list.contains(where: { $0.id == msg.id }) else { break }
+            list.append(msg)
+            chats[msg.channelId] = list
+            if openChatId != msg.channelId && msg.fromClientId != me.clientId {
+                unread[msg.channelId, default: 0] += 1
+            }
+        case .chatHistory(let h):
+            chats[h.channelId] = h.messages
+        case .flightEntry(let e):
+            guard e.kind != .auto, !flight.contains(where: { $0.id == e.id }) else { break }
+            flight.insert(e, at: 0)
+            flight.sort { $0.ts > $1.ts }
+        case .flightList(let l):
+            flight = l.entries.filter { $0.kind != .auto }.sorted { $0.ts > $1.ts }
+        case .flightExportData(let d):
+            finishExport(d)
+        case .alert(let a):
+            appendAlert(AppAlert(level: a.level, text: a.text))
+        case .unknown(let t):
+            log.debug("ignored message type=\(t)")
+        }
+    }
+
+    private func appendAlert(_ alert: AppAlert) {
+        alerts.append(alert)
+        if alerts.count > 10 { alerts.removeFirst(alerts.count - 10) }
+    }
+
+    private func finishExport(_ d: FlightExportData) {
+        guard let cont = pendingExport else { return }
+        pendingExport = nil
+        let name = URL(fileURLWithPath: d.filename).lastPathComponent
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name.isEmpty ? "flight.csv" : name)
+        do {
+            try Data(d.text.utf8).write(to: url, options: .atomic)
+            cont.resume(returning: url)
+        } catch {
+            log.warn("flight export write failed error=\(errorCode(error))")
+            cont.resume(returning: nil)
+        }
+    }
+
+    // MARK: Listen-in
+
+    private func handleListenState(_ s: ListenState) {
+        listen = s
+        if s.active {
+            if listenFormat != s {
+                listenFormat = s
+                player?.start(format: s)
+            }
+        } else {
+            listenFormat = nil
+            player?.stop()
+            listenDelayMs = nil
+        }
+    }
+
+    private func handleBinary(_ data: Data) {
+        guard listen.active, let frame = AudioFrame.decode(data) else { return }
+        if frame.kind == .listen { player?.enqueue(frame) }
+    }
+
+    private func stopListeningLocally() {
+        player?.stop()
+        listenFormat = nil
+        listenDelayMs = nil
+        if listen.active { listen.active = false }
+    }
+
+    private func stopListening() {
+        if isConnected { send(.listenStop) }
+        stopListeningLocally()
+    }
+
+    private func tick() {
+        if let off = conn?.clockOffsetMs, off != clockOffsetMs, isConnected { clockOffsetMs = off }
+        guard listen.active, let p = player else {
+            if listenDelayMs != nil { listenDelayMs = nil }
+            return
+        }
+        let d = p.bufferedMs + ((audio?.isBluetoothRoute ?? false) ? 180 : 0)
+        if listenDelayMs != d { listenDelayMs = d }
+    }
 
     // MARK: Derived helpers (stable; UI lanes may use freely)
 
@@ -133,31 +494,117 @@ public final class AppModel {
     public var onlinePeers: [Peer] { snapshot.presence.filter { $0.online && $0.clientId != me.clientId } }
     public static func dmChannel(_ a: String, _ b: String) -> String { "dm:" + [a, b].sorted().joined(separator: ":") }
 
-    // MARK: Actions (LANE J fills bodies)
+    // MARK: Actions
 
-    public func toggleMute(channel: Int) {}
-    public func advancePCO() {}
-    public func previousPCO() {}
-    public func takePCOControl() {}
-    public func triggerSlide(_ action: SlideAction) {}
-    public func sendStageMessage(_ text: String) {}
-    public func clearStageMessage() {}
-    public func triggerCue(_ id: String) {}
-    public func nextCue() {}
-    public func setListen(_ on: Bool) {}
-    public func selectMix(_ id: String) { selectedMixId = id }
+    /// Sends a command with an id so the Brain acks it.
+    private func send(_ message: ClientMessage) {
+        conn?.send(message, id: UUID().uuidString)
+    }
+
+    public func toggleMute(channel: Int) {
+        guard let ch = snapshot.mixer.channels.first(where: { $0.id == channel }) else { return }
+        send(.mixerSetMute(SetMute(channel: channel, muted: !ch.muted)))
+    }
+    public func advancePCO() { send(.pcoAdvance(PCOAdvance(direction: .next))) }
+    public func previousPCO() { send(.pcoAdvance(PCOAdvance(direction: .previous))) }
+    public func takePCOControl() { send(.pcoTakeControl) }
+    public func triggerSlide(_ action: SlideAction) { send(.ppTrigger(PPTrigger(action: action))) }
+    public func sendStageMessage(_ text: String) { send(.ppStageMessage(StageMessage(text: text))) }
+    public func clearStageMessage() { send(.ppClearStageMessage) }
+    public func triggerCue(_ id: String) { send(.lightingTrigger(LightingTrigger(cueId: id))) }
+    public func nextCue() { send(.lightingNext) }
+
+    public func setListen(_ on: Bool) {
+        if on {
+            guard outputRouteOK else {
+                appendAlert(AppAlert(level: .warn, text: "Connect headphones to listen in"))
+                return
+            }
+            do {
+                try audio?.activate()
+            } catch {
+                log.warn("audio activate failed error=\(errorCode(error))")
+                appendAlert(AppAlert(level: .warn, text: "Could not start audio"))
+                return
+            }
+            send(.listenStart(ListenStart(mixId: selectedMixId)))
+        } else {
+            send(.listenStop)
+            stopListeningLocally()
+        }
+    }
+
+    public func selectMix(_ id: String) {
+        selectedMixId = id
+        if listen.active, outputRouteOK { send(.listenStart(ListenStart(mixId: id))) }
+    }
+
     public func selectTarget(_ id: String) { selectedTargetId = id }
-    public func pttPress() {}
-    public func pttRelease() {}
-    public func requestMicPermission() {}
-    public func sendChat(channelId: String, text: String) {}
-    public func openChat(_ channelId: String) { unread[channelId] = 0 }
-    public func logFlight(kind: FlightLogKind, text: String) {}
-    public func exportFlight() async -> URL? { nil }
-    public func connect(to brain: DiscoveredBrain) {}
-    public func connectManual(host: String, port: UInt16) {}
-    public func submitPairingCode(_ code: String) {}
+
+    public func pttPress() {
+        guard isConnected else { return }
+        switch micPermission {
+        case .granted:
+            pttCtl?.press(targetId: selectedTargetId)
+        case .undetermined:
+            requestMicPermission()
+        case .denied:
+            Haptics.error()
+            appendAlert(AppAlert(level: .warn, text: "Microphone access is off. Enable it in Settings to use talkback"))
+        }
+    }
+
+    public func pttRelease() { pttCtl?.release() }
+
+    public func requestMicPermission() {
+        guard let a = audio else { return }
+        a.requestMicPermission { [weak self] granted in
+            DispatchQueue.main.async { self?.micPermission = granted ? .granted : .denied }
+        }
+    }
+
+    public func sendChat(channelId: String, text: String) {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        send(.chatSend(ChatSend(channelId: channelId, text: t, clientMsgId: UUID().uuidString)))
+    }
+
+    public func openChat(_ channelId: String) {
+        unread[channelId] = 0
+        openChatId = channelId
+        send(.chatHistory(ChatHistoryRequest(channelId: channelId)))
+    }
+
+    /// Marks a chat as no longer open so new messages count as unread again.
+    func closeChat(_ channelId: String) {
+        if openChatId == channelId { openChatId = nil }
+    }
+
+    public func logFlight(kind: FlightLogKind, text: String) { send(.flightLog(FlightLog(kind: kind, text: text))) }
+
+    public func exportFlight() async -> URL? {
+        await withCheckedContinuation { (cont: CheckedContinuation<URL?, Never>) in
+            DispatchQueue.main.async { [self] in
+                guard isConnected else { cont.resume(returning: nil); return }
+                pendingExport?.resume(returning: nil)
+                exportToken += 1
+                let token = exportToken
+                pendingExport = cont
+                send(.flightExport(FlightExport(format: "csv")))
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+                    guard let self, self.exportToken == token, let c = self.pendingExport else { return }
+                    self.pendingExport = nil
+                    self.log.warn("flight export timed out")
+                    c.resume(returning: nil)
+                }
+            }
+        }
+    }
+
     public func dismissAlert(_ id: String) { alerts.removeAll { $0.id == id } }
     /// Called when the scene leaves .active (releases talkback).
-    public func sceneBecameInactive() { pttRelease() }
+    public func sceneBecameInactive() {
+        openChatId = nil
+        pttRelease()
+    }
 }
