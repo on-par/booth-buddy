@@ -33,6 +33,8 @@
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_boothbuddy._tcp</string>
+		<string>_blackmagic._tcp</string>
+		<string>_osc._udp</string>
 	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>
