@@ -18,6 +18,8 @@ public final class BrainConnection {
     /// Called on the main queue.
     public var onEvent: ((Event) -> Void)?
     public private(set) var clockOffsetMs: Int64 = 0
+    /// MonotonicClock ms of the last text frame from the Brain (pongs included). For liveness checks.
+    public private(set) var lastReceiveMs: Int64 = 0
 
     private var hello: Hello
     private var endpoint: NWEndpoint?
@@ -98,6 +100,7 @@ public final class BrainConnection {
     }
 
     private func handleText(_ data: Data) {
+        lastReceiveMs = MonotonicClock.nowMs()
         let message: ServerMessage
         do {
             message = try MessageCodec.decodeServer(data)
