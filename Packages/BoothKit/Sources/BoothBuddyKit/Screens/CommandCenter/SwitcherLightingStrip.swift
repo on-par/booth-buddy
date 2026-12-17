@@ -8,6 +8,8 @@ struct SwitcherLightingStrip: View {
     @State private var showCues = false
     @State private var showPreview = false
     @State private var confirmCut = false
+    /// Program/preview as shown when Cut was tapped; the confirmed cut expects exactly these (stale_state otherwise).
+    @State private var cutSeen: (program: Int?, preview: Int?)?
 
     private var atem: ATEMState { model.snapshot.atem }
     private var atemOffline: Bool {
@@ -38,9 +40,12 @@ struct SwitcherLightingStrip: View {
             }
             Button("Cancel", role: .cancel) {}
         }
-        .confirmationDialog("Cut \(inputName(atem.previewInput)) to program? It goes on air.",
+        .confirmationDialog("Cut \(inputName(cutSeen?.preview ?? atem.previewInput)) to program? It goes on air.",
                             isPresented: $confirmCut, titleVisibility: .visible) {
-            Button("Cut") { model.cut() }
+            Button("Cut") {
+                if let seen = cutSeen { model.cut(expectProgram: seen.program, expectPreview: seen.preview) }
+                cutSeen = nil
+            }
             Button("Cancel", role: .cancel) {}
         }
     }
@@ -75,7 +80,10 @@ struct SwitcherLightingStrip: View {
                         .font(Theme.Font.footnote).foregroundStyle(Theme.Palette.text3)
                         .fixedSize(horizontal: false, vertical: true)
                 } else if canCut {
-                    Button { confirmCut = true } label: {
+                    Button {
+                        cutSeen = (atem.programInput, atem.previewInput)
+                        confirmCut = true
+                    } label: {
                         Label("Cut", systemImage: "scissors")
                             .font(Theme.Font.footnote.weight(.semibold))
                             .foregroundStyle(Theme.Palette.text)

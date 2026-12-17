@@ -120,7 +120,12 @@ public final class ConsoleStore {
         await perform(.pcoAdvance(PCOAdvance(direction: direction, expectItemId: snapshot.pco.currentItemId, atMs: brainNowMs())))
     }
     public func fireCue(_ cueId: String) async { await perform(.lightingTrigger(LightingTrigger(cueId: cueId))) }
-    public func subscribeLevels(_ on: Bool) { send(.mixerSubscribe(MixerSubscribe(levels: on))) }
+    /// Remembered so a reconnect or Apply (new Hub) re-subscribes; otherwise meters freeze while looking live.
+    @ObservationIgnored private var wantsLevels = false
+    public func subscribeLevels(_ on: Bool) {
+        wantsLevels = on
+        send(.mixerSubscribe(MixerSubscribe(levels: on)))
+    }
     public func requestFlight() { send(.flightList) }
     public func sendChat(_ text: String, channelId: String = "booth") async {
         await perform(.chatSend(ChatSend(channelId: channelId, text: text, clientMsgId: UUID().uuidString)))
@@ -141,6 +146,7 @@ public final class ConsoleStore {
             for k in ["mixer", "pp", "pco", "atem", "lighting", "devices", "ptt", "links"] { updatedAt[k] = now }
             link.send(.flightList, id: nil)
             link.send(.chatHistory(ChatHistoryRequest(channelId: "booth")), id: nil)
+            if wantsLevels { link.send(.mixerSubscribe(MixerSubscribe(levels: true)), id: nil) }
         case .message(let m):
             reduce(m)
         case .disconnected(let reason):

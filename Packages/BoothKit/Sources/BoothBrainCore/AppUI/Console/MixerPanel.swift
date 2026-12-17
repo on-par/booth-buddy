@@ -98,8 +98,8 @@ public struct MixerPanel: View {
     private func level(_ s: MixerStrip) -> Double? {
         let l = store.levels
         switch s.kind {
-        case .ch: return s.index - 1 < l.ch.count ? l.ch[s.index - 1] : 0
-        case .bus: return s.index - 1 < l.bus.count ? l.bus[s.index - 1] : 0
+        case .ch: return l.ch.indices.contains(s.index - 1) ? l.ch[s.index - 1] : 0
+        case .bus: return l.bus.indices.contains(s.index - 1) ? l.bus[s.index - 1] : 0
         case .main: return l.main.max() ?? 0
         case .auxin, .dca, .mutegroup: return nil
         }

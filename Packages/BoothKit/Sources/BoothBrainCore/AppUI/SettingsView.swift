@@ -52,16 +52,20 @@ public struct SettingsView: View {
             }
             Section {
                 HStack {
-                    Button("Apply") { applier.apply(cfg) }
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(cfg == base || applier.phase == .applying)
+                    Button("Apply") {
+                        var fresh = ConfigApplier.editableConfig()
+                        fresh.takeBrainSettings(from: cfg)
+                        applier.apply(fresh)
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(cfg == base || applier.phase == .applying)
                     Button("Revert") { cfg = base }.disabled(cfg == base || applier.phase == .applying)
                     status
                 }
             }
         }
         .formStyle(.grouped)
-        .onAppear { if !loaded { reload() } }
+        .onAppear { if !loaded || cfg == base { reload() } }
         .onChange(of: applier.phase) { _, phase in if phase == .applied { reload() } }
         .alert("Talkback is open. Close it and apply?", isPresented: $applier.confirmTalkback) {
             Button("Close talkback and apply", role: .destructive) { applier.confirmAndApply() }

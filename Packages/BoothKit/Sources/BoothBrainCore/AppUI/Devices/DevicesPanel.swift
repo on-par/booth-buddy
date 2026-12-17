@@ -109,9 +109,13 @@ struct DevicesEditor: View {
 
     private var applyBar: some View {
         HStack(spacing: Theme.Space.xs) {
-            Button("Apply") { applier.apply(draft) }
-                .buttonStyle(.borderedProminent)
-                .disabled(!dirty || applier.phase == .applying)
+            Button("Apply") {
+                var d = draft
+                d.takeBrainSettings(from: ConfigApplier.editableConfig())
+                applier.apply(d)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(!dirty || applier.phase == .applying)
             Button("Revert") { draft = base }
                 .disabled(!dirty || applier.phase == .applying)
             switch applier.phase {

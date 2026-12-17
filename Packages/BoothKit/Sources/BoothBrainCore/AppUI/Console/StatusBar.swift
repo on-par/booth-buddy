@@ -21,8 +21,12 @@ public struct StatusBar: View {
             ForEach(store.devices) { d in
                 HealthChip(d.id, tone: HealthTone(rawValue: d.state.rawValue) ?? .offline, sim: d.mode == .sim)
                     .help("\(d.id): \(d.state.rawValue)\(d.detail.map { " · \($0)" } ?? "")")
+                    .opacity(store.isConnected ? 1 : 0.35)   // last known health only while disconnected
             }
-            if store.onAir {
+            if !store.isConnected {
+                // The last snapshot is not live: never show a stale ON AIR (or OFF AIR) as current.
+                TagPill("AIR UNKNOWN", color: Theme.Palette.warning)
+            } else if store.onAir {
                 TagPill("ON AIR", color: Theme.Palette.live, filled: true)
             } else {
                 TagPill("OFF AIR", color: Theme.Palette.text3)

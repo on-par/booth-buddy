@@ -655,9 +655,10 @@ public final class AppModel {
     public func timer(_ id: String, _ op: TimerOp) { send(.ppTimer(PPTimer(timerId: id, op: op))) }
     public func setPreview(_ input: Int) { send(.atemSetPreview(ATEMSetPreview(input: input))) }
     /// Sent only after the phone's own confirm dialog, so it carries confirmed:true.
-    public func cut() {
-        let a = snapshot.atem
-        send(.atemCut(ATEMTransition(expectProgram: a.programInput, expectPreview: a.previewInput,
+    /// Confirmed cut. Pass the program/preview the operator saw when they asked, so a change while the
+    /// confirm dialog was open is refused (stale_state) instead of cutting a different source on air.
+    public func cut(expectProgram: Int?, expectPreview: Int?) {
+        send(.atemCut(ATEMTransition(expectProgram: expectProgram, expectPreview: expectPreview,
                                      confirmed: true, atMs: brainNowMs)))
     }
     /// Ends someone else's talkback. Never needs a confirm; it only ever closes.

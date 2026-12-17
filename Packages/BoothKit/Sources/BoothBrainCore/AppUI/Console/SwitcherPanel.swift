@@ -80,11 +80,11 @@ public struct SwitcherPanel: View {
 
             SectionHeader("Stream / Record")
             outputRow("Stream", on: a.streaming, word: a.streamState, seconds: a.streamDurationSec,
-                      enabled: live && store.can("atem.stream"), start: { pending = .streamStart }) {
+                      enabled: live && armed && hostArmed && store.can("atem.stream"), start: { pending = .streamStart }) {
                 send(.atemStream(ATEMStream(on: false, expectStreaming: true, confirmed: true, atMs: store.brainNowMs())))
             }
             outputRow("Record", on: a.recording, word: a.recordState, seconds: a.recordDurationSec,
-                      enabled: live && store.can("atem.stream"), start: { pending = .recordStart }) {
+                      enabled: live && armed && hostArmed && store.can("atem.stream"), start: { pending = .recordStart }) {
                 send(.atemRecord(ATEMRecord(on: false, expectRecording: true, confirmed: true, atMs: store.brainNowMs())))
             }
         }

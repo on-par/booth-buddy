@@ -50,6 +50,15 @@ public final class ConfigApplier {
 }
 
 extension BrainConfig {
+    /// Copies the Brain-wide keys the Settings window owns. Settings and the Devices tab each keep their own copy,
+    /// so each applies only its own keys onto a fresh config and never saves the other's stale values.
+    mutating func takeBrainSettings(from o: BrainConfig) {
+        brainName = o.brainName; port = o.port; httpPort = o.httpPort
+        talkback.enabled = o.talkback.enabled; talkback.strip = o.talkback.strip
+        talkback.maxSeconds = o.talkback.maxSeconds; talkback.armed = o.talkback.armed
+        listen.mixes = o.listen.mixes
+    }
+
     /// Effective Off/Sim/Live for a device id.
     func mode(_ id: String) -> DeviceMode { deviceModes[id] ?? .off }
 

@@ -8,7 +8,8 @@ struct BoothBrainApp: App {
     @NSApplicationDelegateAdaptor(BrainAppDelegate.self) private var delegate
 
     var body: some Scene {
-        WindowGroup("Booth Brain") {
+        // One console window: a second window would register a second Host peer with the same client id.
+        Window("Booth Brain", id: "console") {
             ConsoleRootView(launch: BrainAppDelegate.launch)
                 .preferredColorScheme(.dark)
         }

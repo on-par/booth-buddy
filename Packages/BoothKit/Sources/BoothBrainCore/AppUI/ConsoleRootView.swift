@@ -76,6 +76,11 @@ public struct ConsoleRootView: View {
         .boothCanvas()
         .preferredColorScheme(.dark)
         .onAppear(perform: bootstrap)
+        .onDisappear {
+            // Closing the window must not leave its link (Hub observer, re-attach timer or socket) running.
+            store?.stop()
+            store = nil
+        }
     }
 
     private func bootstrap() {
