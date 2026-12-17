@@ -126,6 +126,8 @@ public final class CommandRouter: @unchecked Sendable {
             } catch {
                 let se = error as? ServiceError
                 self.log.warn("command failed op=\(label) client=\(peer.clientId.prefix(8)) code=\(se?.code?.rawValue ?? errorCode(error))")
+                // A failed command must not swallow a corrected retry as "deduped".
+                self.forget(spec: spec, id: id, peer: peer)
                 self.ack(id, peer, code: se?.code, error: se?.message ?? errorCode(error))
             }
         }
@@ -356,6 +358,12 @@ public final class CommandRouter: @unchecked Sendable {
             recentKeys[key] = now
         }
         return false
+    }
+
+    private func forget(spec: Spec, id: String?, peer: Peer) {
+        lock.lock(); defer { lock.unlock() }
+        if let id { recentIds[peer.clientId + "|" + id] = nil }
+        if let key = spec.dedupeKey { recentKeys[key] = nil }
     }
 
     private func lane(_ device: String) -> SerialLane {
