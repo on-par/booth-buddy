@@ -28,6 +28,10 @@ public final class ConsoleStore {
     public private(set) var meters: [Double] = []
     public private(set) var levels = MixerLevels()
     public private(set) var chats: [String: [ChatMessage]] = [:]
+    /// New messages per channel from others while that channel was not the one shown in Comms.
+    public private(set) var unread: [String: Int] = [:]
+    /// The chat channel the Comms panel is showing (its messages never count as unread).
+    @ObservationIgnored public var openChatId: String?
     public private(set) var flight: [FlightEntry] = []
     public private(set) var alerts: [ConsoleAlert] = []
     /// Last time each message area updated ("mixer", "pp", "pco", "atem", "lighting", "devices", ...). For stale dimming.
@@ -130,6 +134,14 @@ public final class ConsoleStore {
     public func sendChat(_ text: String, channelId: String = "booth") async {
         await perform(.chatSend(ChatSend(channelId: channelId, text: text, clientMsgId: UUID().uuidString)))
     }
+    /// "dm:<a>:<b>" with this console, the same id the phones and ChatStore use.
+    public func dmChannel(with clientId: String) -> String { ChatStore.dmChannelId(link.clientId, clientId) }
+    /// Shows a channel: clears its unread count and loads its history (DMs are not loaded on welcome).
+    public func openChat(_ channelId: String) {
+        openChatId = channelId
+        unread[channelId] = 0
+        send(.chatHistory(ChatHistoryRequest(channelId: channelId)))
+    }
     public func dismissAlert(_ id: UUID) { alerts.removeAll { $0.id == id } }
 
     // MARK: Reduce
@@ -146,6 +158,7 @@ public final class ConsoleStore {
             for k in ["mixer", "pp", "pco", "atem", "lighting", "devices", "ptt", "links"] { updatedAt[k] = now }
             link.send(.flightList, id: nil)
             link.send(.chatHistory(ChatHistoryRequest(channelId: "booth")), id: nil)
+            if let open = openChatId, open != "booth" { link.send(.chatHistory(ChatHistoryRequest(channelId: open)), id: nil) }
             if wantsLevels { link.send(.mixerSubscribe(MixerSubscribe(levels: true)), id: nil) }
         case .message(let m):
             reduce(m)
@@ -198,6 +211,7 @@ public final class ConsoleStore {
             guard !list.contains(where: { $0.id == msg.id }) else { break }
             list.append(msg)
             chats[msg.channelId] = list
+            if msg.channelId != openChatId && msg.fromClientId != link.clientId { unread[msg.channelId, default: 0] += 1 }
         case .chatHistory(let h): chats[h.channelId] = h.messages
         case .flightEntry(let e):
             guard !flight.contains(where: { $0.id == e.id }) else { break }

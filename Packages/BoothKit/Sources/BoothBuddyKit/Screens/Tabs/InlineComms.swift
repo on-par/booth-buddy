@@ -1,40 +1,19 @@
-// Floating comms dock on every tab: amber Clear Solo bar (while any console solo is on), then Listen In (~53%) and
-// Hold to Talk (~47%) in one 60 pt row with 8 pt padding, 12 pt side insets, 8 pt above the tab bar.
-// The landscape Mixer draws its own slim dock in its bottom row, so this one steps aside there.
+// Inline comms row placed inside the Live and Audio (Mixer) scroll content, never floating over it: Listen In (with
+// the output route picker and active route label) and, only while talkback is on, Hold to Talk beside it.
+// ClearSoloBar is shown on the Audio tab only.
 import SwiftUI
 import BoothProtocol
 import BoothDesign
 
-struct CommsDock: View {
+struct InlineComms: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        if model.audioLandscapeMixer && model.selectedTab == .audio {
-            EmptyView()
-        } else {
-            dock
+        HStack(spacing: Theme.Space.xs) {
+            ListenPill()
+            if model.talkbackConfigured { TalkPill() }
         }
-    }
-
-    private var dock: some View {
-        VStack(spacing: Theme.Space.xs) {
-            if !model.solos.isEmpty { ClearSoloBar() }
-            GeometryReader { g in
-                let w = max(0, g.size.width - Theme.Space.xs)
-                HStack(spacing: Theme.Space.xs) {
-                    ListenPill().frame(width: w * 0.53)
-                    TalkPill().frame(width: w * 0.47)
-                }
-            }
-            .frame(height: Theme.Size.commsBar)
-        }
-        .padding(Theme.Space.xs)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .background(Theme.Palette.canvas.opacity(0.6), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Theme.Palette.hairline, lineWidth: 1))
-        .padding(.horizontal, 12)
-        .padding(.bottom, Theme.Space.xs)
-        .animation(.easeInOut(duration: 0.2), value: model.solos.isEmpty)
+        .frame(height: Theme.Size.commsBar)
     }
 }
 

@@ -2,8 +2,9 @@
 // Quick | Mixer toggle (persisted per phone) and the Main LR pill.
 // Quick: Listen In source, the configured channels (meter, S solo, mute with a confirm), inline rename, the locked
 // talkback strip (only while talkback is on), then the Talkback card.
-// Mixer: banked strips (see MixerSurface.swift). Portrait pages four strips with the comms dock above the tab bar;
-// landscape shows all eight with a compact top row and its own compact tab row and dock.
+// Mixer: banked strips (see MixerSurface.swift). Portrait pages four strips under an inline Listen In / Hold to Talk
+// row; landscape shows all eight with a compact top row and its own compact tab row and comms.
+// The Clear Solo bar shows on this tab only (portrait under the surface row, landscape in the bottom row).
 // Switching surfaces, banks or pages never changes solo, Listen In or talkback. Refresh Names only reads.
 import SwiftUI
 import BoothDesign
@@ -24,6 +25,9 @@ struct AudioTabView: View {
                 VStack(spacing: 0) {
                     AudioHeader()
                     SurfaceRow()
+                    if !model.solos.isEmpty {
+                        ClearSoloBar().padding(.horizontal, Theme.Space.gutter).padding(.bottom, Theme.Space.xxs)
+                    }
                     if model.audioSurface == .quick {
                         QuickAudioList()
                     } else {
@@ -214,6 +218,7 @@ private struct PortraitMixerView: View {
     var body: some View {
         VStack(spacing: 6) {
             MixerBankBar()
+            InlineComms().padding(.horizontal, Theme.Space.gutter)
             if showViewOnly { viewOnlyNote }
             Group {
                 if model.mixerBank == .muteGroups {
@@ -327,7 +332,7 @@ private struct LandscapeBottomRow: View {
                 .accessibilityHint("Turns every console solo off")
             }
             ListenPill().frame(minWidth: 130, maxWidth: 190).frame(height: 40)
-            TalkPill().frame(minWidth: 120, maxWidth: 170).frame(height: 40)
+            if model.talkbackConfigured { TalkPill().frame(minWidth: 120, maxWidth: 170).frame(height: 40) }
         }
         .frame(height: Theme.Size.minTouch)
         .animation(.easeInOut(duration: 0.2), value: model.solos.isEmpty)

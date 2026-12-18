@@ -64,6 +64,8 @@ struct ChatSheet: View {
         .presentationDetents([.large])
         .preferredColorScheme(.dark)
         .onAppear { model.openChat(channel.id) }
+        // Without this the channel stays "open" forever and later Mac/booth messages never raise an unread badge.
+        .onDisappear { model.closeChat(channel.id) }
     }
 
     private var canSend: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }

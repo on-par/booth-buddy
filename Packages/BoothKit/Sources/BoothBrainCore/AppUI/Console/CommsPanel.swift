@@ -23,8 +23,10 @@ public struct CommsCompact: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
             CommsTalkbackRow(store: store)
-            ForEach((store.chats["booth"] ?? []).suffix(3)) { m in
-                Text("\(m.fromName): \(m.text)").font(Theme.Font.footnote).foregroundStyle(Theme.Palette.text2).lineLimit(1)
+            // Every channel this console can read, so a phone's direct message to the Mac shows up here too.
+            ForEach(store.chats.values.flatMap { $0 }.sorted { $0.ts < $1.ts }.suffix(3)) { m in
+                Text((m.channelId == "booth" ? "" : "(direct) ") + "\(m.fromName): \(m.text)")
+                    .font(Theme.Font.footnote).foregroundStyle(Theme.Palette.text2).lineLimit(1)
             }
         }
     }
@@ -77,15 +79,35 @@ private struct CommsTalkbackRow: View {
     }
 }
 
+/// Booth channel plus a direct-message channel per phone (online, or with history), the same ids the phones use.
 private struct CommsBoothChat: View {
     let store: ConsoleStore
     @State private var draft = ""
     @State private var sending = false
+    @State private var channelId = "booth"
+
+    private var channels: [(id: String, title: String)] {
+        var out = [(id: "booth", title: "Booth")]
+        for p in store.snapshot.presence where p.clientId != store.link.clientId {
+            let id = store.dmChannel(with: p.clientId)
+            if p.online || store.chats[id] != nil { out.append((id: id, title: p.name)) }
+        }
+        return out
+    }
 
     var body: some View {
-        let messages = store.chats["booth"] ?? []
+        let messages = store.chats[channelId] ?? []
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
-            SectionHeader("Booth chat")
+            HStack {
+                SectionHeader("Booth chat")
+                Picker("To", selection: $channelId) {
+                    ForEach(channels, id: \.id) { c in
+                        let n = store.unread[c.id] ?? 0
+                        Text(n > 0 ? "\(c.title) (\(n))" : c.title).tag(c.id)
+                    }
+                }
+                .fixedSize()
+            }
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: Theme.Space.xxs) {
@@ -110,10 +132,14 @@ private struct CommsBoothChat: View {
                 }
             }
             HStack {
-                TextField("Message the booth", text: $draft).textFieldStyle(.roundedBorder).onSubmit(send)
+                TextField(channelId == "booth" ? "Message the booth" : "Direct message", text: $draft)
+                    .textFieldStyle(.roundedBorder).onSubmit(send)
                 Button("Send", action: send).disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty || sending)
             }
         }
+        .onAppear { store.openChat(channelId) }
+        .onChange(of: channelId) { _, id in store.openChat(id) }
+        .onDisappear { store.openChatId = nil }
     }
 
     private func send() {
@@ -122,16 +148,19 @@ private struct CommsBoothChat: View {
         sending = true
         Task {
             // Keep the draft on failure; the store already raised an alert for it.
-            let ack = await store.perform(.chatSend(ChatSend(channelId: "booth", text: text, clientMsgId: UUID().uuidString)))
+            let ack = await store.perform(.chatSend(ChatSend(channelId: channelId, text: text, clientMsgId: UUID().uuidString)))
             if ack.ok { draft = "" }
             sending = false
         }
     }
 }
 
+/// Collapsed by default to the newest few entries so the log never crowds the Comms tab; "Show all" expands it.
 private struct CommsFlightList: View {
     let store: ConsoleStore
     @State private var note = ""
+    @State private var expanded = false
+    private static let previewCount = 3
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
@@ -145,7 +174,7 @@ private struct CommsFlightList: View {
                 Text("No entries yet").font(Theme.Font.callout).foregroundStyle(Theme.Palette.text3)
             }
             LazyVStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                ForEach(store.flight.prefix(200)) { e in
+                ForEach(store.flight.prefix(expanded ? 200 : Self.previewCount)) { e in
                     HStack(alignment: .firstTextBaseline, spacing: Theme.Space.xs) {
                         Text(clockText(e.ts)).font(Theme.Font.footnote.monospacedDigit()).foregroundStyle(Theme.Palette.text3)
                         TagPill(e.kind.rawValue, color: e.kind == .issue ? Theme.Palette.warning : Theme.Palette.accent)
@@ -155,6 +184,10 @@ private struct CommsFlightList: View {
                         Spacer(minLength: 0)
                     }
                 }
+            }
+            if store.flight.count > Self.previewCount {
+                Button(expanded ? "Show less" : "Show all (\(store.flight.count))") { expanded.toggle() }
+                    .buttonStyle(.link)
             }
         }
     }

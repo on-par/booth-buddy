@@ -6,6 +6,7 @@ public final class LoopbackLink: ConsoleLink {
     public static let clientId = "host-console"
     public var onEvent: ((ConsoleLinkEvent) -> Void)?
     public let isLocalHost = true
+    public var clientId: String { LoopbackLink.clientId }
     public let clockOffsetMs: Int64 = 0
 
     private let runtime: BrainRuntime

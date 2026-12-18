@@ -15,6 +15,8 @@ public protocol ConsoleLink: AnyObject {
     var onEvent: ((ConsoleLinkEvent) -> Void)? { get set }
     /// true for the Host's own window.
     var isLocalHost: Bool { get }
+    /// This console's own peer id (to address and label direct messages).
+    var clientId: String { get }
     /// Brain clock minus local clock, ms.
     var clockOffsetMs: Int64 { get }
     func start()

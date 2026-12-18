@@ -12,6 +12,7 @@ struct LiveTabView: View {
             VStack(alignment: .leading, spacing: Theme.Space.s) {
                 eyebrow
                 DevicesHealthRow()
+                InlineComms()
                 NowPlayingCard()
                 SlidesCard(mode: .live)
                 LiveStatusStrip()
@@ -19,7 +20,8 @@ struct LiveTabView: View {
             }
             .padding(.horizontal, Theme.Space.gutter)
             .padding(.top, Theme.Space.xs)
-            .padding(.bottom, Theme.Space.s)
+            // Generous clearance so the Live Strips row scrolls fully clear of the tab bar.
+            .padding(.bottom, Theme.Space.xxl)
         }
         .scrollIndicators(.hidden)
         .boothCanvas()

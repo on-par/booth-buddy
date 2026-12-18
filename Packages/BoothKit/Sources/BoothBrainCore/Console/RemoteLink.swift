@@ -21,6 +21,7 @@ public final class RemoteLink: ConsoleLink {
     public private(set) var state: State = .idle
     public private(set) var welcome: Welcome?
     public let endpoint: NWEndpoint
+    public let clientId: String
 
     /// No frame (pongs included, pinged every 2 s) for this long while live = the Host is gone.
     static let silenceLimitMs: Int64 = 6000
@@ -32,6 +33,7 @@ public final class RemoteLink: ConsoleLink {
     /// `endpoint` is a ws:// URL endpoint or a Bonjour service endpoint.
     public init(endpoint: NWEndpoint, hello: Hello) {
         self.endpoint = endpoint
+        self.clientId = hello.clientId
         self.connection = BrainConnection(hello: hello)
     }
 

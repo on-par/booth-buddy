@@ -1,6 +1,6 @@
-// Connected shell: four tabs (Live, Audio, Room, Booth), each with its own NavigationStack, and the floating comms
-// dock (Clear Solo bar, Listen In, Hold to Talk) on every tab. The selected tab lives in AppModel, so a brief
-// disconnect (which keeps the session) never resets it.
+// Connected shell: four tabs (Live, Audio, Room, Booth), each with its own NavigationStack. Nothing floats over the
+// tabs: Listen In / Hold to Talk sit inline in the Live and Audio content (InlineComms). The selected tab lives in
+// AppModel, so a brief disconnect (which keeps the session) never resets it.
 import SwiftUI
 import BoothDesign
 import BoothProtocol
@@ -12,19 +12,15 @@ struct MainTabView: View {
         @Bindable var m = model
         TabView(selection: $m.selectedTab) {
             NavigationStack { LiveTabView() }
-                .withCommsDock()
                 .tabItem { Label("Live", systemImage: "dot.radiowaves.left.and.right") }
                 .tag(BoothTab.live)
-            // Inside the stack: the Mixer's fixed-height strips must see the dock's inset (Audio never pushes views).
-            NavigationStack { AudioTabView().withCommsDock() }
+            NavigationStack { AudioTabView() }
                 .tabItem { Label("Audio", systemImage: "slider.vertical.3") }
                 .tag(BoothTab.audio)
             NavigationStack { RoomTabView() }
-                .withCommsDock()
                 .tabItem { Label("Room", systemImage: "lightbulb") }
                 .tag(BoothTab.room)
             NavigationStack { ServiceFlowView() }
-                .withCommsDock()
                 .tabItem { Label("Booth", systemImage: "person.2") }
                 .tag(BoothTab.booth)
         }
@@ -35,11 +31,6 @@ struct MainTabView: View {
 }
 
 extension View {
-    /// Pins the comms dock above the tab bar; scroll content insets itself so nothing hides behind it.
-    func withCommsDock() -> some View {
-        safeAreaInset(edge: .bottom, spacing: 0) { CommsDock() }
-    }
-
     /// Shared nav bar look for the Audio, Room and Booth tabs.
     func boothNavBar(_ title: String) -> some View {
         self.navigationTitle(title)
