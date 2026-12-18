@@ -1,4 +1,4 @@
-// Devices -> Lightkey scenes: import a .lkshow show file, paste cue names, or open a CSV / JSON list. Every path
+// Devices -> Lightkey scenes: import a .lightkeyproj project or .lkshow show file, paste cue names, or open a CSV / JSON list. Every path
 // shows a preview grouped by page (with counts and rejected rows) before anything reaches the draft config; the
 // draft is only saved by the Devices tab's Apply.
 import SwiftUI
@@ -22,7 +22,7 @@ struct LightkeyScenesRow: View {
                 Text("\(draft.lighting.cues.count) scenes · \(pages) \(pages == 1 ? "page" : "pages")")
                     .font(Theme.Font.footnote).foregroundStyle(Theme.Palette.text)
                 Spacer()
-                Button("Import .lkshow…") { openShow() }
+                Button("Import Lightkey…") { openShow() }
                 Button("Paste…") { pasting = true }
                 Button("CSV / JSON…") { openList() }
             }
@@ -51,23 +51,25 @@ struct LightkeyScenesRow: View {
 
     private func openShow() {
         let panel = NSOpenPanel()
-        panel.title = "Import Lightkey show"
+        panel.title = "Import Lightkey project"
         panel.canChooseFiles = true
-        panel.canChooseDirectories = true      // .lkshow may be a package folder when Lightkey is not installed
+        panel.canChooseDirectories = true      // a project may be a package folder when Lightkey is not installed
         panel.treatsFilePackagesAsDirectories = false
         panel.allowsMultipleSelection = false
-        if let t = UTType(filenameExtension: "lkshow") { panel.allowedContentTypes = [t, .folder] }
+        let types = ["lightkeyproj", "lkshow"].compactMap { UTType(filenameExtension: $0) }
+        if types.count < 2 { Log("Devices").warn("lightkey import type missing found=\(types.count)") }
+        panel.allowedContentTypes = types + [.folder]
         guard panel.runModal() == .OK, let url = panel.url else { return }
         switch LightkeyCatalog.parseShow(at: url) {
         case .success(let c):
             importError = nil
             preview = c
         case .failure(let e):
-            Log("Devices").info("lkshow import failed reason=\(e)")
+            Log("Devices").info("lightkey import failed reason=\(e)")
             switch e {
             case .unreadable: importError = "Couldn't open that file."
-            case .compressed: importError = "This show file is compressed. Use Paste or CSV / JSON with the cue names instead."
-            case .noCues: importError = "No scenes found in that show file. Use Paste or CSV / JSON instead."
+            case .compressed: importError = "This Lightkey file is compressed. Use Paste or CSV / JSON with the cue names instead."
+            case .noCues: importError = "No scenes found in that Lightkey file. Use Paste or CSV / JSON instead."
             }
         }
     }

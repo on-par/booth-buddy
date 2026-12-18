@@ -1,4 +1,4 @@
-// Lightkey scene catalog import for the Host's Devices tab: a .lkshow show file, quick paste ("Page: Cue Name" or one
+// Lightkey scene catalog import for the Host's Devices tab: a .lightkeyproj project or .lkshow show file, quick paste ("Page: Cue Name" or one
 // cue per line), CSV or JSON. Produces a preview (entries grouped by page, rejected rows with a reason) that the
 // operator applies to the draft config; each entry becomes a preset cue sent as /live/{page}/cue/{cue}/activate.
 // Parsing never fires anything and never touches the network.
@@ -197,10 +197,11 @@ public struct LightkeyCatalog: Equatable, Sendable {
         case noCues
     }
 
-    /// UNVERIFIED against real Lightkey show files: the .lkshow layout is not documented. This reads, in order,
-    /// a package's plist / JSON documents, a plist or JSON file, or a Core Data style SQLite store, and takes
-    /// anything shaped like pages with named cues. When nothing matches it fails with noCues; the operator
-    /// then uses Paste or CSV / JSON.
+    /// A .lightkeyproj project is an NSKeyedArchiver plist: its Live pages are read from `livePanels` (see
+    /// readLivePanels). Otherwise (UNVERIFIED: the .lkshow layout is not documented) this reads, in order, a
+    /// package's plist / JSON documents, a plist or JSON file, or a Core Data style SQLite store, and takes anything
+    /// shaped like pages with named cues. When nothing matches it fails with noCues; the operator then uses Paste
+    /// or CSV / JSON.
     public static func parseShow(at url: URL) -> Result<LightkeyCatalog, ShowError> {
         let log = Log("Lightkey")
         let source = url.lastPathComponent
@@ -273,6 +274,8 @@ public struct LightkeyCatalog: Equatable, Sendable {
                 return
             }
         }
+        // Lightkey project (.lightkeyproj): Live pages and their cue lists, read straight from the archive graph.
+        if let archive = KeyedArchive(tree), archive.readLivePanels(into: &c) { return }
         walk(keyedArchive(tree) ?? tree, into: &c, depth: 0)
     }
 
@@ -306,16 +309,20 @@ public struct LightkeyCatalog: Equatable, Sendable {
         }
     }
 
+    /// CFKeyedArchiverUID prints as <CFKeyedArchiverUID ...>{value = N}; read N without private API. Containers are
+    /// never UIDs (their description merely contains them), so only a value whose description starts with it counts.
+    static func archiveUID(_ v: Any) -> Int? {
+        if v is String || v is [Any] || v is [String: Any] || v is NSNumber || v is Data { return nil }
+        let s = String(describing: v)
+        guard s.hasPrefix("<CFKeyedArchiverUID"), let r = s.range(of: "value = ") else { return nil }
+        return Int(s[r.upperBound...].prefix { $0.isNumber })
+    }
+
     /// Flattens an NSKeyedArchiver plist ($objects + UID references) into plain dictionaries / arrays / strings.
     private static func keyedArchive(_ tree: Any) -> Any? {
         guard let root = tree as? [String: Any], root["$archiver"] != nil, let objects = root["$objects"] as? [Any],
               let top = root["$top"] as? [String: Any] else { return nil }
-        func uid(_ v: Any) -> Int? {
-            // CFKeyedArchiverUID prints as <CFKeyedArchiverUID ...>{value = N}; read N without private API.
-            let s = String(describing: v)
-            guard s.contains("CFKeyedArchiverUID"), let r = s.range(of: "value = ") else { return nil }
-            return Int(s[r.upperBound...].prefix { $0.isNumber })
-        }
+        func uid(_ v: Any) -> Int? { archiveUID(v) }
         func resolve(_ v: Any, _ depth: Int) -> Any {
             guard depth < 32 else { return NSNull() }
             if let i = uid(v), objects.indices.contains(i) { return resolve(objects[i], depth + 1) }
@@ -335,6 +342,116 @@ public struct LightkeyCatalog: Equatable, Sendable {
             return v
         }
         return top.mapValues { resolve($0, 0) }
+    }
+
+    /// Read-only view of an NSKeyedArchiver plist that follows UID references on demand, so a graph with shared
+    /// objects or parent back-references is never expanded in full.
+    struct KeyedArchive {
+        let objects: [Any]
+        static let maxPanels = 200
+        static let maxItemsPerPanel = 500
+        static let maxChildren = 5000
+        static let maxGroupDepth = 24
+        static let maxNodes = 20_000
+
+        init?(_ tree: Any) {
+            guard let root = tree as? [String: Any], root["$archiver"] != nil, let objects = root["$objects"] as? [Any]
+            else { return nil }
+            self.objects = objects
+        }
+
+        /// Follows a UID chain (bounded) to the stored object. "$null" and dangling UIDs are nil.
+        func deref(_ v: Any?) -> Any? {
+            guard var cur = v else { return nil }
+            for _ in 0..<8 {
+                guard let i = LightkeyCatalog.archiveUID(cur) else { break }
+                guard objects.indices.contains(i) else { return nil }
+                cur = objects[i]
+            }
+            if let s = cur as? String, s == "$null" { return nil }
+            return cur
+        }
+
+        func string(_ v: Any?) -> String? {
+            let o = deref(v)
+            if let s = o as? String { return s }
+            if let d = o as? [String: Any] { return deref(d["NS.string"]) as? String }
+            return nil
+        }
+
+        /// NSArray / NSSet elements, still as references.
+        func array(_ v: Any?) -> [Any]? {
+            let o = deref(v)
+            if let a = o as? [Any] { return a }
+            if let d = o as? [String: Any], d["NS.keys"] == nil { return d["NS.objects"] as? [Any] }
+            return nil
+        }
+
+        /// A keyed-coded object (or an NSDictionary with string keys). Values stay references.
+        func dict(_ v: Any?) -> [String: Any]? {
+            guard let d = deref(v) as? [String: Any] else { return nil }
+            if let keys = d["NS.keys"] as? [Any], let vals = d["NS.objects"] as? [Any] {
+                var out: [String: Any] = [:]
+                for (k, val) in zip(keys, vals) { if let ks = string(k) { out[ks] = val } }
+                return out
+            }
+            return d
+        }
+
+        /// Lightkey's Live pages: an object with "livePanels" (LXControlPanel: "name" = page, "items"); each cue list
+        /// item (LXCpanCuelist) has "rootCueGroup" whose "childNodes" holds LXCueNode leaves ("name") and nested
+        /// LXCueGroup nodes ("childNodes"). Every leaf becomes a cue on its panel's page. Returns false when the
+        /// archive has no livePanels (the generic readers then run); true when it does, even with no cues.
+        func readLivePanels(into c: inout LightkeyCatalog) -> Bool {
+            let log = Log("Lightkey")
+            let owners = objects.compactMap { $0 as? [String: Any] }.filter { $0["livePanels"] != nil }
+            guard !owners.isEmpty else { return false }
+            var panels = 0, cueLists = 0, nodes = 0
+            for owner in owners {
+                guard let list = array(owner["livePanels"]) else {
+                    log.debug("lightkey livePanels unreadable")
+                    continue
+                }
+                for ref in list.prefix(Self.maxPanels) {
+                    guard let panel = dict(ref) else { continue }
+                    panels += 1
+                    let page = string(panel["name"])
+                    for itemRef in (array(panel["items"]) ?? []).prefix(Self.maxItemsPerPanel) {
+                        guard let item = dict(itemRef), item["rootCueGroup"] != nil else { continue }
+                        cueLists += 1
+                        var visited = Set<Int>()
+                        walkGroup(item["rootCueGroup"], page: page, depth: 0, visited: &visited, nodes: &nodes, into: &c)
+                    }
+                }
+            }
+            log.info("lightkey livePanels panels=\(panels) cueLists=\(cueLists) nodes=\(nodes) entries=\(c.entries.count)")
+            return true
+        }
+
+        private func walkGroup(_ ref: Any?, page: String?, depth: Int, visited: inout Set<Int>, nodes: inout Int,
+                               into c: inout LightkeyCatalog) {
+            guard depth < Self.maxGroupDepth else {
+                Log("Lightkey").debug("lightkey cue group skipped reason=depth")
+                return
+            }
+            if let r = ref, let i = LightkeyCatalog.archiveUID(r) { guard visited.insert(i).inserted else { return } }
+            guard let group = dict(ref), let children = array(group["childNodes"]) else { return }
+            for child in children.prefix(Self.maxChildren) {
+                guard nodes < Self.maxNodes else {
+                    Log("Lightkey").debug("lightkey cue walk stopped reason=node_limit")
+                    return
+                }
+                nodes += 1
+                if let i = LightkeyCatalog.archiveUID(child), visited.contains(i) { continue }   // cycle
+                guard let node = dict(child) else { continue }
+                if array(node["childNodes"]) != nil {
+                    walkGroup(child, page: page, depth: depth + 1, visited: &visited, nodes: &nodes, into: &c)
+                } else if let name = string(node["name"]) {
+                    if let i = LightkeyCatalog.archiveUID(child) { visited.insert(i) }
+                    c.add(page: page, cue: name, raw: page.map { "\($0): \(name)" } ?? name)
+                }
+            }
+        }
     }
 
     /// Core Data style store: a table whose name contains CUE (or SCENE) with a name column, optionally joined to a
