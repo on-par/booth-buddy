@@ -1,4 +1,4 @@
-// Status bar: role, Host, connection, service clock, device health, ON AIR, Pair iPhone (Host only).
+// Status bar: role, Host, connection, service clock, device health, ON AIR, Pair iPhone (Host only), Settings.
 import SwiftUI
 import AppKit
 import Darwin
@@ -9,6 +9,7 @@ import BoothDesign
 public struct StatusBar: View {
     let store: ConsoleStore
     @State private var showPairing = false
+    @Environment(\.openSettings) private var openSettings
     public init(store: ConsoleStore) { self.store = store }
 
     public var body: some View {
@@ -40,6 +41,10 @@ public struct StatusBar: View {
                     .accessibilityLabel("Pair iPhone")
                     .popover(isPresented: $showPairing, arrowEdge: .bottom) { PairingPopover(store: store) }
             }
+            Button { openSettings() } label: { Image(systemName: "gearshape") }
+                .buttonStyle(.borderless)
+                .help("Settings: devices, updates and Brain options")
+                .accessibilityLabel("Settings")
         }
         .padding(.horizontal, Theme.Space.s).padding(.vertical, Theme.Space.xs)
         .background(Theme.Palette.surface)

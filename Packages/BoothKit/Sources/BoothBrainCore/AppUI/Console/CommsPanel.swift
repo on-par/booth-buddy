@@ -33,8 +33,16 @@ public struct CommsCompact: View {
 }
 
 /// Status line (holder, target, elapsed while open) and Kill talkback. Red only when on air.
+/// Kill talkback is hidden when talkback is off; a Remote Console whose Host does not send the flag keeps it.
 private struct CommsTalkbackRow: View {
     let store: ConsoleStore
+
+    /// Host: the local Brain config (talkback.enabled, with the sim default). Remote: the welcome flag when present.
+    private var talkbackOff: Bool {
+        if store.isLocalHost { return !BrainRuntime.shared.config.talkbackEnabled }
+        if let enabled = store.welcome?.config.talkbackEnabled { return !enabled }
+        return false
+    }
     var body: some View {
         let ptt = store.snapshot.ptt
         let active = [.opening, .open, .closing].contains(ptt.state)
@@ -50,8 +58,10 @@ private struct CommsTalkbackRow: View {
                 Text(armed ? "armed" : "disarmed").font(Theme.Font.caption).foregroundStyle(Theme.Palette.text3)
             }
             Spacer()
-            Button("Kill talkback") { Task { await store.perform(.pttKill) } }
-                .disabled(!active)
+            if !talkbackOff || active {   // never hide it while something is actually open
+                Button("Kill talkback") { Task { await store.perform(.pttKill) } }
+                    .disabled(!active)
+            }
         }
     }
 

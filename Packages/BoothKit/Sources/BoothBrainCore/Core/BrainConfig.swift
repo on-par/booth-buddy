@@ -349,7 +349,7 @@ public struct BrainConfig: Codable, Equatable, Sendable {
     // MARK: Derived
 
     /// Talkback on/off. Unset = on with a simulated console (the smoke suite and first launch), off with a real one:
-    /// a real booth turns talkback on in the Devices tab once a strip is chosen.
+    /// a real booth turns talkback on in Settings (Mixer tab) once a strip is chosen.
     public var talkbackEnabled: Bool { talkback.enabled ?? (mixerMode == .sim) }
 
     /// The configured strip ("ch/32"), or nil when unconfigured. Unset = "ch/32" with a simulated console only.

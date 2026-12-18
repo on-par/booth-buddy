@@ -1,23 +1,8 @@
-// Devices tab. Host: edit a copy of the running config per device, test endpoints, one Apply (save + restart).
-// Remote Console: read-only health list. Nothing is written until Apply.
+// Device setup, shown in the Settings window (one tab per device). Host: edit a copy of the running config per
+// device, test endpoints, one Apply (save + restart). Remote Console: read-only health list. Nothing is written until Apply.
 import SwiftUI
+import Observation
 import BoothDesign
-
-public struct DevicesPanel: View {
-    let store: ConsoleStore
-    public init(store: ConsoleStore) { self.store = store }
-    public var body: some View {
-        if store.isLocalHost {
-            DevicesEditor(store: store)
-        } else {
-            PanelScaffold("Devices") {
-                Text("Device settings are edited on the Host Mac.")
-                    .font(Theme.Font.footnote).foregroundStyle(Theme.Palette.text3)
-                DevicesCompact(store: store)
-            }
-        }
-    }
-}
 
 /// Read-only health list (one row per device).
 public struct DevicesCompact: View {
@@ -75,62 +60,81 @@ struct DeviceHealthLine: View {
     }
 }
 
-struct DevicesEditor: View {
-    let store: ConsoleStore
-    @State private var base = BrainConfig()
-    @State private var draft = BrainConfig()
-    @State private var loaded = false
-    @State private var applier = ConfigApplier()
+/// One draft shared by every device tab in Settings, so switching tabs never loses an edit and one tab's Apply never
+/// saves another tab's stale copy. Apply always saves the whole draft onto a fresh config.
+@MainActor @Observable
+final class DeviceDraftModel {
+    var base = BrainConfig()
+    var draft = BrainConfig()
+    private(set) var loaded = false
+    let applier = ConfigApplier()
 
-    var body: some View {
-        PanelScaffold("Devices") {
-            applyBar
-            ForEach(DevicesTabInfo.order, id: \.self) { id in
-                DeviceCard(id: id, draft: $draft, status: store.devices.first { $0.id == id })
-            }
-        }
-        .onAppear { if !loaded { reload() } }
-        .onChange(of: applier.phase) { _, phase in if phase == .applied { reload() } }
-        .alert("Talkback is open. Close it and apply?", isPresented: $applier.confirmTalkback) {
-            Button("Close talkback and apply", role: .destructive) { applier.confirmAndApply() }
-            Button("Cancel", role: .cancel) { applier.cancelConfirm() }
-        } message: {
-            Text("Apply restarts Booth Brain. Talkback closes first.")
-        }
-    }
+    var dirty: Bool { draft != base }
 
-    private func reload() {
+    /// Picks up the running config when nothing is being edited (e.g. Settings reopened after a phone edit).
+    func reloadIfClean() { if !loaded || !dirty { reload() } }
+
+    func reload() {
         base = ConfigApplier.editableConfig()
         draft = base
         loaded = true
     }
 
-    private var dirty: Bool { draft != base }
+    func apply() {
+        var d = draft
+        let fresh = ConfigApplier.editableConfig()
+        d.takeBrainSettings(from: fresh)
+        d.takeRuntimeEdits(from: fresh)
+        applier.apply(d)
+    }
+}
+
+/// A Settings tab with the device cards for `ids` and the shared Apply bar.
+struct DeviceSettingsPane: View {
+    @Bindable var model: DeviceDraftModel
+    let ids: [String]
+    let store: ConsoleStore?
+    var footer: AnyView? = nil
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Theme.Space.s) {
+                applyBar
+                ForEach(ids, id: \.self) { id in
+                    DeviceCard(id: id, draft: $model.draft, status: store?.devices.first(where: { $0.id == id }))
+                }
+                if let footer { footer }
+            }
+            .padding(Theme.Space.m)
+        }
+        .onAppear { model.reloadIfClean() }
+        .onChange(of: model.applier.phase) { _, phase in if phase == .applied { model.reload() } }
+        .alert("Talkback is open. Close it and apply?", isPresented: Bindable(model.applier).confirmTalkback) {
+            Button("Close talkback and apply", role: .destructive) { model.applier.confirmAndApply() }
+            Button("Cancel", role: .cancel) { model.applier.cancelConfirm() }
+        } message: {
+            Text("Apply restarts Booth Brain. Talkback closes first.")
+        }
+    }
 
     private var applyBar: some View {
         HStack(spacing: Theme.Space.xs) {
-            Button("Apply") {
-                var d = draft
-                let fresh = ConfigApplier.editableConfig()
-                d.takeBrainSettings(from: fresh)
-                d.takeRuntimeEdits(from: fresh)
-                applier.apply(d)
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(!dirty || applier.phase == .applying)
-            Button("Revert") { draft = base }
-                .disabled(!dirty || applier.phase == .applying)
-            switch applier.phase {
+            Button("Apply") { model.apply() }
+                .buttonStyle(.borderedProminent)
+                .disabled(!model.dirty || model.applier.phase == .applying)
+            Button("Revert") { model.draft = model.base }
+                .disabled(!model.dirty || model.applier.phase == .applying)
+            switch model.applier.phase {
             case .applying:
                 ProgressView().controlSize(.small)
                 note("Applying: restarting Booth Brain…", Theme.Palette.text2)
-            case .applied where !dirty:
+            case .applied where !model.dirty:
                 note("Applied.", Theme.Palette.ready)
             case .failed(let m):
                 note("Apply failed: \(m)", Theme.Palette.warning)
             default:
-                note(dirty ? "Unsaved changes. Apply saves and restarts Booth Brain; phones reconnect."
-                           : "No changes.", Theme.Palette.text3)
+                note(model.dirty ? "Unsaved device changes (all device tabs). Apply saves and restarts Booth Brain; phones reconnect."
+                                 : "No changes.", Theme.Palette.text3)
             }
             Spacer()
         }

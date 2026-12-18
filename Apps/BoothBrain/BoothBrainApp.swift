@@ -13,6 +13,11 @@ struct BoothBrainApp: App {
             ConsoleRootView(launch: BrainAppDelegate.launch)
                 .preferredColorScheme(.dark)
         }
+        .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") { UpdateManager.shared.checkForUpdates() }
+            }
+        }
         Settings {
             SettingsView()
         }
@@ -23,6 +28,8 @@ final class BrainAppDelegate: NSObject, NSApplicationDelegate {
     static let launch = ConsoleLaunch.current()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // One background check ~5 s after launch. It only ever shows a banner; it never restarts the app.
+        UpdateManager.shared.scheduleLaunchCheck()
         guard Self.launch.role == .host else { return }
         Task {
             do { try await BrainRuntime.shared.start() } catch {

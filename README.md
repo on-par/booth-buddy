@@ -64,7 +64,7 @@ project.yml               XcodeGen spec; BoothBuddy.xcodeproj is generated from 
 
 ## Safety model (talkback)
 
-Talkback is opt-in. It is on only when `talkback.enabled` is true AND `talkback.strip` names a strip (Devices tab, Mixer card). Unset keys mean on with `ch/32` for a simulated console and off for a real one. While talkback is off the Brain sends no boot, reconnect or shutdown mute, locks no strip (ch/32 is an ordinary channel on the phone and in the console policy), and refuses every press with `talkback_disabled`; the phone shows Hold to Talk as not set up. Everything below applies, unchanged, whenever talkback is on.
+Talkback is opt-in. It is on only when `talkback.enabled` is true AND `talkback.strip` names a strip (Settings, Mixer tab). Unset keys mean on with `ch/32` for a simulated console and off for a real one. While talkback is off the Brain sends no boot, reconnect or shutdown mute, locks no strip (ch/32 is an ordinary channel on the phone and in the console policy), and refuses every press with `talkback_disabled`; the phone shows Hold to Talk as not set up. Everything below applies, unchanged, whenever talkback is on.
 
 Booth Brain alone decides whether talkback is open. `TalkbackGuard` is the only code allowed to open the console strip or the Brain audio gate.
 
@@ -81,7 +81,7 @@ Booth Brain alone decides whether talkback is open. `TalkbackGuard` is the only 
 - **S11 No speaker leak:** listen-in plays on headphones / IEMs (wired or Bluetooth). With no headphones connected the Listen In pill turns amber ("iPhone Speaker") and plays on the speaker only after the operator confirms. If headphones disconnect while listening, listen-in stops and says so.
 - **S12 Operator kill:** anyone with the `ptt.kill` permission (phones and consoles by default) can end someone else's talkback. It only ever closes, through the normal close path, and never needs a confirm.
 - **S13 No default audio device:** with real Brain audio (`audio.mode: "device"`), talkback never plays through the Mac's default output and listen-in never taps the default input. An unset or missing device means talkback is refused (`audio_unavailable`).
-- **S14 Restart and Apply:** every restart (including Apply from the Devices tab) runs the boot order again, so the strip is force-muted before any client can connect. Apply is refused while someone is talking unless the operator confirms, which closes talkback first.
+- **S14 Restart and Apply:** every restart (including Apply from Settings) runs the boot order again, so the strip is force-muted before any client can connect. Apply is refused while someone is talking unless the operator confirms, which closes talkback first.
 
 If the console cannot confirm a mute, every phone gets a critical alert: "TALKBACK MAY BE OPEN. Mute the talkback strip on the console". If Booth Brain crashes while talkback is open, the strip stays open (silent) until the Brain restarts.
 
@@ -115,20 +115,20 @@ Config lives outside the repo at `~/Library/Application Support/BoothBrain/confi
 - `talkback`: `enabled` and `strip` (e.g. `ch/32` or `auxin/07`; both opt-in, see the talkback safety model), `armed`, `maxSeconds`, `heartbeatTimeoutMs`, `targets` (`id`, `name`, `detail`, `buses`), `outputDeviceUID`, `outputChannel`.
 - `listen`: `inputDeviceUID` and the mixes (`id`, `name`, 1-based `left`/`right` input channels).
 - `propresenter`: host and port of the ProPresenter Network API.
-- `pco`: `serviceTypeId` and optional `planId`. The Planning Center app id and secret go in the Devices tab on the Host (stored in the Keychain) or the `PCO_APP_ID` / `PCO_SECRET` environment variables for the CLI.
+- `pco`: `serviceTypeId` and optional `planId`. The Planning Center app id and secret go in Settings > PCO on the Host (stored in the Keychain) or the `PCO_APP_ID` / `PCO_SECRET` environment variables for the CLI.
 - `atem`: host, `mode` (`native`, `sim`, `off`) and `controlArmed` (default `false`).
 - `lighting`: OSC host and port (Lightkey default 21600), `preset` (`lightkey` or `raw`), `page`, cue list (`id`, `name`, `subtitle`, `address`, `args`, `page`, `cue`, `transport`, `midiChannel`, `midiNote`, `shareWithProPresenter`, `pinned`, `confirmBeforeFire`), `nextAddress`, `previousAddress` and `midi` (see above). Status is always "last sent", never confirmed.
 - `audio.mode`: `device` (real interface, never the system default), `sim` or `off` (control-only Host).
 - `permissions`: role to permission groups, e.g. `{"producer": ["pco", "chat", "ptt", "ptt.kill"]}`.
 - `role` (`host` or `remote`), `hostId` and `simPortBase` (simulator ports, default 20000).
 
-The Devices tab on the Host edits these per device (mode, endpoint, Test, Discover) and applies them with one Apply. The Mixer card also holds Talkback enabled and strip, `allowMain`, `criticalMuteGroups`, and "Phones get full mixer control" (adds `mixer.full` to the producer role). Planning Center credentials are stored only in the Keychain.
+The Settings window (Cmd-,) on the Host edits these with one tab per device (mode, endpoint, Test, Discover) and applies them with one Apply. The Mixer tab also holds Talkback enabled and strip, `allowMain`, `criticalMuteGroups`, and "Phones get full mixer control" (adds `mixer.full` to the producer role). Planning Center credentials are stored only in the Keychain.
 
 ## Sunday hardware checklist
 
 1. Console is an X32 or M32 (Wing is not supported yet). `/xremote` serves at most four clients; count the existing iPad and editor apps.
 2. Audio into the Brain Mac (USB card or Dante Virtual Soundcard). Patch the FOH, Broadcast and Band IEM mixes to card outputs and set `listen.mixes`.
-3. Patch a card-return channel to a dedicated talkback strip. It must not be assigned to LR or mono, and its sends must go to in-ear buses only. Turn talkback on and set its strip in the Devices tab (Mixer), then the target buses and the output device and channel. Without this, talkback stays off and no channel is touched.
+3. Patch a card-return channel to a dedicated talkback strip. It must not be assigned to LR or mono, and its sends must go to in-ear buses only. Turn talkback on and set its strip in Settings (Mixer tab), then the target buses and the output device and channel. Without this, talkback stays off and no channel is touched.
 4. Keep talkback disarmed until the routing is tested on site with nobody wearing in-ears. Then set `talkback.armed: true`.
 5. ProPresenter: enable the Network API and set its host and port.
 6. Planning Center: a Personal Access Token, the service type id, and PCO Live control permission for that user.

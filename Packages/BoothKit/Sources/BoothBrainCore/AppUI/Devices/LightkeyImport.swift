@@ -1,6 +1,6 @@
 // Devices -> Lightkey scenes: import a .lightkeyproj project or .lkshow show file, paste cue names, or open a CSV / JSON list. Every path
 // shows a preview grouped by page (with counts and rejected rows) before anything reaches the draft config; the
-// draft is only saved by the Devices tab's Apply.
+// draft is only saved by Apply in Settings (Lightkey tab).
 import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
@@ -211,7 +211,7 @@ private struct LightkeyPreviewSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(minHeight: 240, maxHeight: 420)
-            Text("Scenes are sent as /live/{page}/cue/{cue}/activate. Apply on the Devices tab saves them.")
+            Text("Scenes are sent as /live/{page}/cue/{cue}/activate. Apply saves them.")
                 .font(Theme.Font.footnote).foregroundStyle(Theme.Palette.text3)
             HStack {
                 Spacer()

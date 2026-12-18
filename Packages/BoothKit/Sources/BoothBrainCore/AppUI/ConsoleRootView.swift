@@ -1,13 +1,14 @@
 // Single-window Booth Brain console. Host role: in-process LoopbackLink to the local BrainRuntime.
 // Remote role: RemoteLink to another Host; this app then never constructs mixer/talkback/audio services.
 // Launch args (also UserDefaults): -bbRole host|remote, -bbHost <host>, -bbPort <n>, -bbCode <6 digits>, -bbTab <tab>.
+// Device setup lives in the Settings window (Cmd-,); an old "-bbTab devices" falls back to Overview.
 import SwiftUI
 import BoothDesign
 
 public enum ConsoleRole: String, Sendable { case host, remote }
 
 public enum ConsoleTab: String, CaseIterable, Identifiable, Sendable {
-    case overview, service, slides, audio, switcher, lights, comms, devices
+    case overview, service, slides, audio, switcher, lights, comms
     public var id: String { rawValue }
     public var title: String { rawValue.capitalized }
     public var systemImage: String {
@@ -19,7 +20,6 @@ public enum ConsoleTab: String, CaseIterable, Identifiable, Sendable {
         case .switcher: return "video"
         case .lights: return "lightbulb"
         case .comms: return "bubble.left.and.bubble.right"
-        case .devices: return "cable.connector"
         }
     }
 }
@@ -50,6 +50,14 @@ public struct ConsoleLaunch: Sendable {
     }
 }
 
+/// The console window's store, shared with the Settings window (device health, update restart confirmation).
+@MainActor @Observable
+public final class ConsoleSession {
+    public static let shared = ConsoleSession()
+    public internal(set) var store: ConsoleStore?
+    public init() {}
+}
+
 public struct ConsoleRootView: View {
     private let launch: ConsoleLaunch
     @State private var store: ConsoleStore?
@@ -66,9 +74,7 @@ public struct ConsoleRootView: View {
                 shell(store)
             } else {
                 RemoteChooserView(initialHost: launch.host, port: launch.port, code: launch.code) { link in
-                    let s = ConsoleStore(link: link)
-                    store = s
-                    s.start()
+                    attach(ConsoleStore(link: link))
                 }
             }
         }
@@ -80,6 +86,7 @@ public struct ConsoleRootView: View {
             // Closing the window must not leave its link (Hub observer, re-attach timer or socket) running.
             store?.stop()
             store = nil
+            ConsoleSession.shared.store = nil
         }
     }
 
@@ -87,16 +94,18 @@ public struct ConsoleRootView: View {
         guard store == nil else { return }
         switch launch.role {
         case .host:
-            let s = ConsoleStore(link: LoopbackLink())
-            store = s
-            s.start()
+            attach(ConsoleStore(link: LoopbackLink()))
         case .remote:
             if let host = launch.host, let code = launch.code {
-                let s = ConsoleStore(link: RemoteLink(host: host, port: launch.port, hello: ConsoleLaunch.remoteHello(code: code)))
-                store = s
-                s.start()
+                attach(ConsoleStore(link: RemoteLink(host: host, port: launch.port, hello: ConsoleLaunch.remoteHello(code: code))))
             }
         }
+    }
+
+    private func attach(_ s: ConsoleStore) {
+        store = s
+        ConsoleSession.shared.store = s
+        s.start()
     }
 
     private func shell(_ store: ConsoleStore) -> some View {
@@ -108,9 +117,9 @@ public struct ConsoleRootView: View {
         } detail: {
             VStack(spacing: 0) {
                 StatusBar(store: store)
+                UpdateBanner(store: store)
                 Divider()
-                // The Host's Devices tab stays usable while its runtime is down, so a failed Apply can be fixed.
-                let usable = store.isConnected || (tab == .devices && store.isLocalHost)
+                let usable = store.isConnected
                 panel(tab, store)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .opacity(usable ? 1 : 0.45)
@@ -130,7 +139,6 @@ public struct ConsoleRootView: View {
         case .switcher: SwitcherPanel(store: store)
         case .lights: LightsPanel(store: store)
         case .comms: CommsPanel(store: store)
-        case .devices: DevicesPanel(store: store)
         }
     }
 }
