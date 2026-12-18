@@ -82,8 +82,12 @@ public enum MessageCodec {
         case .atemStream(let p): return enc(t, id, p)
         case .atemRecord(let p): return enc(t, id, p)
         case .pcoControl(let p): return enc(t, id, p)
+        case .mixerSetSolo(let p): return enc(t, id, p)
+        case .mixerRename(let p): return enc(t, id, p)
+        case .mixerSetLiveStrips(let p): return enc(t, id, p)
+        case .lightingSetPinned(let p): return enc(t, id, p)
         case .ppClearStageMessage, .pcoTakeControl, .lightingNext, .listenStop, .flightList, .unknown,
-             .lightingPrevious, .pttKill:
+             .lightingPrevious, .pttKill, .mixerClearSolo, .mixerRefreshNames:
             return enc(t, id, Empty())
         }
     }
@@ -128,6 +132,12 @@ public enum MessageCodec {
         case "lighting.previous": m = .lightingPrevious
         case "pco.control": m = .pcoControl(try dec(PCOControl.self, data, t))
         case "ptt.kill": m = .pttKill
+        case "mixer.setSolo": m = .mixerSetSolo(try dec(MixerSetSolo.self, data, t))
+        case "mixer.clearSolo": m = .mixerClearSolo
+        case "mixer.refreshNames": m = .mixerRefreshNames
+        case "mixer.rename": m = .mixerRename(try dec(MixerRename.self, data, t))
+        case "mixer.setLiveStrips": m = .mixerSetLiveStrips(try dec(MixerLiveStrips.self, data, t))
+        case "lighting.setPinned": m = .lightingSetPinned(try dec(LightingSetPinned.self, data, t))
         default: m = .unknown(t)
         }
         return ClientEnvelope(id: head.id, message: m)

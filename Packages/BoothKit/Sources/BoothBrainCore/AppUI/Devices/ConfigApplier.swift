@@ -59,6 +59,16 @@ extension BrainConfig {
         listen.mixes = o.listen.mixes
     }
 
+    /// Keeps edits made while the Devices tab was open (phone pins, Live strips): they are saved by the router, so a
+    /// draft loaded earlier must not overwrite them. Pins carry over by cue id.
+    mutating func takeRuntimeEdits(from o: BrainConfig) {
+        mixer.liveStrips = o.mixer.liveStrips
+        let pins = Dictionary(o.lighting.cues.map { ($0.id, $0.pinned) }, uniquingKeysWith: { a, _ in a })
+        for i in lighting.cues.indices {
+            if let p = pins[lighting.cues[i].id] { lighting.cues[i].pinned = p }
+        }
+    }
+
     /// Effective Off/Sim/Live for a device id.
     func mode(_ id: String) -> DeviceMode { deviceModes[id] ?? .off }
 

@@ -146,6 +146,12 @@ public enum ClientMessage: Equatable, Sendable {
     case lightingPrevious
     case pcoControl(PCOControl)
     case pttKill
+    case mixerSetSolo(MixerSetSolo)
+    case mixerClearSolo
+    case mixerRefreshNames
+    case mixerRename(MixerRename)
+    case mixerSetLiveStrips(MixerLiveStrips)
+    case lightingSetPinned(LightingSetPinned)
     /// Unknown `t`. Receivers ignore it.
     case unknown(String)
 
@@ -187,6 +193,12 @@ public enum ClientMessage: Equatable, Sendable {
         case .lightingPrevious: return "lighting.previous"
         case .pcoControl: return "pco.control"
         case .pttKill: return "ptt.kill"
+        case .mixerSetSolo: return "mixer.setSolo"
+        case .mixerClearSolo: return "mixer.clearSolo"
+        case .mixerRefreshNames: return "mixer.refreshNames"
+        case .mixerRename: return "mixer.rename"
+        case .mixerSetLiveStrips: return "mixer.setLiveStrips"
+        case .lightingSetPinned: return "lighting.setPinned"
         case .unknown(let t): return t
         }
     }

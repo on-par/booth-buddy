@@ -1,12 +1,11 @@
-// Root view: Connect screen until a session exists, then the NavigationStack. Overlays the disconnect banner and
-// the newest critical alert.
+// Root view: Connect screen until a session exists, then the four tabs. Overlays the disconnect banner and the newest
+// critical alert. boothbuddy://pair links (system Camera, scanner) connect straight away.
 import SwiftUI
 import BoothDesign
 import BoothProtocol
 
 public struct BoothBuddyRoot: View {
     @State private var model: AppModel
-    @State private var path: [Route] = []
     @State private var didScreenshotRoute = false
     @Environment(\.scenePhase) private var scenePhase
 
@@ -26,15 +25,7 @@ public struct BoothBuddyRoot: View {
             if showConnect {
                 ConnectView()
             } else {
-                NavigationStack(path: $path) {
-                    CommandCenterView()
-                        .navigationDestination(for: Route.self) { route in
-                            switch route {
-                            case .audio: AudioTalkbackView()
-                            case .serviceFlow: ServiceFlowView()
-                            }
-                        }
-                }
+                MainTabView()
             }
         }
         .overlay(alignment: .top) { overlays }
@@ -47,6 +38,7 @@ public struct BoothBuddyRoot: View {
         .preferredColorScheme(.dark)
         .tint(Theme.Palette.accent)
         .task { model.start() }
+        .onOpenURL { model.handleOpenURL($0) }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { model.sceneBecameInactive() }
         }
@@ -109,8 +101,9 @@ public struct BoothBuddyRoot: View {
         guard let i = args.firstIndex(of: "-bbRoute"), args.indices.contains(i + 1) else { return }
         didScreenshotRoute = true
         switch args[i + 1] {
-        case "audio": path.append(.audio)
-        case "serviceFlow": path.append(.serviceFlow)
+        case "audio": model.selectedTab = .audio
+        case "serviceFlow", "booth": model.selectedTab = .booth
+        case "room": model.selectedTab = .room
         default: break
         }
     }

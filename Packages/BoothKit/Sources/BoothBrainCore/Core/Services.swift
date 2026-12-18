@@ -83,10 +83,25 @@ public protocol MixerService: AnyObject {
     var gate: TalkbackConsoleGate { get }
     /// The adapter enforces X32WritePolicy (talkback strip, sends, LR/mono, routing are never reachable).
     func setStrip(_ command: SetStrip) async throws
+    // Added after v1. Each write goes through X32WritePolicy's typed check and is read back.
+    /// /-stat/solosw/NN (X32Solo index). Never the talkback strip's switch.
+    func setSolo(index: Int, on: Bool) async throws
+    func clearSolo() async throws
+    /// Paced read of every input and DCA name. Returns how many answered; throws when none did.
+    func refreshNames() async throws -> Int
+    /// /ch/NN/config/name, 1-12 printable ASCII. Never the talkback strip. Throws readback_mismatch if the console differs.
+    func rename(channel: Int, name: String) async throws
+    /// Validated Live-tab strip ids (nil = default). Published in mixer.state.
+    func setLiveStrips(_ ids: [String]?) throws
 }
 
 public extension MixerService {
     func setStrip(_ command: SetStrip) async throws { throw ServiceError.unsupported("mixer.setStrip") }
+    func setSolo(index: Int, on: Bool) async throws { throw ServiceError.unsupported("mixer.setSolo") }
+    func clearSolo() async throws { throw ServiceError.unsupported("mixer.clearSolo") }
+    func refreshNames() async throws -> Int { throw ServiceError.unsupported("mixer.refreshNames") }
+    func rename(channel: Int, name: String) async throws { throw ServiceError.unsupported("mixer.rename") }
+    func setLiveStrips(_ ids: [String]?) throws { throw ServiceError.unsupported("mixer.setLiveStrips") }
 }
 
 /// Debug hooks of the simulated console (sim mode only).
@@ -171,9 +186,12 @@ public protocol LightingService: AnyObject {
     func trigger(cueId: String, by: String) async throws
     func next(by: String) async throws
     func previous(by: String) async throws
+    /// Stars / unstars a cue. Published in lighting.state; the caller persists it.
+    func setPinned(cueId: String, pinned: Bool) throws
 }
 
 public extension LightingService {
+    func setPinned(cueId: String, pinned: Bool) throws { throw ServiceError.unsupported("lighting.setPinned") }
     func trigger(cueId: String, by: String) async throws { try await trigger(cueId: cueId) }
     func next(by: String) async throws { try await next() }
     func previous(by: String) async throws { throw ServiceError.unsupported("lighting.previous") }

@@ -27,8 +27,7 @@ public struct ServiceFlowView: View {
             .padding(.vertical, Theme.Space.s)
         }
         .boothCanvas()
-        .navigationTitle("Service Flow")
-        .navigationBarTitleDisplayMode(.inline)
+        .boothNavBar("Booth")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 HStack(spacing: 6) {

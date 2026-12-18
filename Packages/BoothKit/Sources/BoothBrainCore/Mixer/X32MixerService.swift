@@ -1,5 +1,7 @@
 // X32/M32 mixer adapter: paced strip sync, /xremote echoes, meters and levels at 10 Hz, strip writes through
 // X32WritePolicy with read-back. The talkback strip is read-only here; only the talkback gate writes it.
+// Also: solo switches (read into mixer.state, written through checkSolo), scribble-strip names (paced refresh and
+// rename through checkName, read back), DCAs and the Live-tab strip list in mixer.state.
 import Foundation
 
 public final class X32MixerService: MixerService, DebugRouteProvider, @unchecked Sendable {
@@ -66,6 +68,10 @@ public final class X32MixerService: MixerService, DebugRouteProvider, @unchecked
     private var resyncTimer: DispatchSourceTimer?
     private var syncGeneration = 0
     private var started = false
+    /// Solo switches seen on (X32Solo index). soloKnown once any solo switch answered.
+    private var solos: Set<Int> = []
+    private var soloKnown = false
+    private var liveStrips: [String]?
 
     public init(host: String, port: UInt16, config: BrainConfig, simulated: Bool) {
         self.host = host
@@ -106,7 +112,11 @@ public final class X32MixerService: MixerService, DebugRouteProvider, @unchecked
         }
         keys = ks
         fields = fs
+        // Solo switches are read-only here unless written through X32WritePolicy.checkSolo.
+        // UNVERIFIED on a console: /-stat/solosw/NN answers a query and echoes through /xremote.
+        sync += X32Solo.range.compactMap { X32Solo.address($0) }
         syncAddresses = sync
+        liveStrips = Self.normalizeLiveStrips(config.mixer.liveStrips, talkback: tb)
         groupAddresses = tb.map { [Self.base($0) + "/grp/dca", Self.base($0) + "/grp/mute"] } ?? []
 
         let cl = X32Client(host: host, port: port)
@@ -217,6 +227,159 @@ public final class X32MixerService: MixerService, DebugRouteProvider, @unchecked
         if let m = c.muted { try await writeMute(k, m) }
     }
 
+    // MARK: Solo
+
+    public func setSolo(index: Int, on: Bool) async throws {
+        guard let addr = X32Solo.address(index) else {
+            log.info("solo refused reason=out_of_range index=\(index)")
+            throw ServiceError("No solo switch \(index) on this console")
+        }
+        try checkSoloWritable(addr)
+        guard client.isOnline else { throw ServiceError("Console offline") }
+        client.set(addr, .int(on ? 1 : 0))
+        guard let v = await readBack(addr, { Int($0.rounded()) == (on ? 1 : 0) }) else {
+            log.warn("solo not confirmed index=\(index)")
+            throw ServiceError("Console did not confirm the solo change")
+        }
+        q.async { [self] in apply(OSCMessage(addr, [v])) }
+    }
+
+    /// /-stat/clear/solo, then every switch still on is turned off one by one and read back.
+    /// UNVERIFIED on a console: /-stat/clear/solo as the clear-all address.
+    public func clearSolo() async throws {
+        try checkSoloWritable(X32Solo.clearAddress)
+        guard client.isOnline else { throw ServiceError("Console offline") }
+        client.set(X32Solo.clearAddress, .int(1))
+        await Self.pause(ms: 60, what: "clear solo")
+        var still: [Int] = []
+        for i in X32Solo.range {
+            guard let a = X32Solo.address(i), let v = await client.query(a, timeoutMs: 150), let d = v.doubleValue else { continue }
+            q.async { [self] in apply(OSCMessage(a, [v])) }
+            if d >= 0.5 { still.append(i) }
+        }
+        for i in still {
+            log.debug("clear solo fallback index=\(i)")
+            try await setSolo(index: i, on: false)
+        }
+    }
+
+    private func checkSoloWritable(_ address: String) throws {
+        switch policy.checkSolo(address) {
+        case .allow: return
+        case .talkback:
+            log.warn("solo refused reason=talkback address=\(address)")
+            throw ServiceError("Talkback strip is controlled by Booth Brain", code: .lockedTalkback)
+        case .deny(let why):
+            log.warn("solo refused reason=\(why) address=\(address)")
+            throw ServiceError("That solo switch is not writable (\(why))")
+        }
+    }
+
+    // MARK: Names
+
+    /// Queries every input (1-32) and DCA (1-8) name, 8 at a time with a 40 ms gap, and applies the answers.
+    public func refreshNames() async throws -> Int {
+        guard client.isOnline else {
+            log.info("names refresh refused reason=offline")
+            throw ServiceError("Couldn't read names from the console (offline)")
+        }
+        let addrs = (1...32).map { String(format: "/ch/%02d/config/name", $0) } + (1...8).map { "/dca/\($0)/config/name" }
+        var answered = 0
+        var from = 0
+        while from < addrs.count {
+            let batch = Array(addrs[from..<min(from + 8, addrs.count)])
+            let replies = await withTaskGroup(of: (String, OSCArgument?).self) { group -> [(String, OSCArgument?)] in
+                for a in batch { group.addTask { [client] in (a, await client.query(a, timeoutMs: 400)) } }
+                var out: [(String, OSCArgument?)] = []
+                for await r in group { out.append(r) }
+                return out
+            }
+            for (a, v) in replies {
+                guard let v, v.stringValue != nil else { log.debug("name read missing address=\(a)"); continue }
+                answered += 1
+                q.async { [self] in apply(OSCMessage(a, [v])) }
+            }
+            from += batch.count
+            if from < addrs.count { await Self.pause(ms: 40, what: "names refresh") }
+        }
+        log.info("names refresh read=\(answered) of=\(addrs.count)")
+        guard answered > 0 else { throw ServiceError("Couldn't read names from the console") }
+        return answered
+    }
+
+    /// Writes one input channel name, then reads it back (two tries). A different answer is readback_mismatch.
+    public func rename(channel: Int, name: String) async throws {
+        guard (1...32).contains(channel) else { throw ServiceError("No channel \(channel) on this console") }
+        if policy.isTalkback(.ch, channel) { throw lockedError(Key(kind: .ch, index: channel)) }
+        if gate.isStripOpenCached == true {
+            log.info("rename refused reason=talkback_open channel=\(channel)")
+            throw ServiceError("Talkback is open. Rename after it closes", code: .talkbackActive)
+        }
+        let addr = String(format: "/ch/%02d/config/name", channel)
+        switch policy.checkName(addr, value: name) {
+        case .allow: break
+        case .talkback: throw lockedError(Key(kind: .ch, index: channel))
+        case .deny(let why):
+            log.warn("rename refused reason=\(why) channel=\(channel)")
+            throw ServiceError("Name not accepted (\(why))")
+        }
+        guard client.isOnline else { throw ServiceError("Console offline") }
+        client.set(addr, .string(name))
+        var seen: String?
+        for attempt in 1...2 {
+            if let v = await client.query(addr, timeoutMs: 400), let got = v.stringValue {
+                seen = got
+                q.async { [self] in apply(OSCMessage(addr, [v])) }
+                if got.trimmingCharacters(in: .whitespaces) == name.trimmingCharacters(in: .whitespaces) { return }
+            }
+            if attempt == 1 { log.debug("rename read-back mismatch channel=\(channel); asking again") }
+        }
+        guard let seen else {
+            log.warn("rename not confirmed channel=\(channel) reason=no_reply")
+            throw ServiceError("Couldn't read the name back from the console")
+        }
+        log.warn("rename read-back differs channel=\(channel) length=\(seen.count)")
+        throw ServiceError("Console shows \"\(seen)\"", code: .readbackMismatch)
+    }
+
+    /// Pacing gap. Only cancellation ends it early, which is logged.
+    private static func pause(ms: UInt64, what: String) async {
+        do { try await Task.sleep(nanoseconds: ms * 1_000_000) } catch {
+            Log("X32Mixer").debug("\(what) gap cut short error=\(errorCode(error))")
+        }
+    }
+
+    // MARK: Live strips
+
+    public func setLiveStrips(_ ids: [String]?) throws {
+        let list = Self.normalizeLiveStrips(ids, talkback: talkback)
+        q.async { [self] in
+            liveStrips = list
+            lastPublished = nil
+            schedulePublish()
+        }
+    }
+
+    /// "ch/05" -> "ch/5"; drops malformed, duplicate and talkback ids; at most StripRef.maxCount. Empty -> nil.
+    private static func normalizeLiveStrips(_ ids: [String]?, talkback: Key?) -> [String]? {
+        guard let ids else { return nil }
+        var seen = Set<String>()
+        var out: [String] = []
+        for raw in ids {
+            guard let r = StripRef(raw) else { continue }
+            if let t = talkback, t.kind == r.stripKind, t.index == r.index { continue }
+            if seen.insert(r.id).inserted { out.append(r.id) }
+            if out.count >= StripRef.maxCount { break }
+        }
+        return out.isEmpty ? nil : out
+    }
+
+    /// Ids exactly as the service keeps them (for persistence).
+    public static func liveStripsForConfig(_ ids: [String]?, talkbackPrefix: String) -> [String]? {
+        let tb = X32WritePolicy(talkbackStrip: talkbackPrefix, allowMain: false).talkback.map { Key(kind: $0.0, index: $0.1) }
+        return normalizeLiveStrips(ids, talkback: tb)
+    }
+
     // MARK: Writes
 
     private func checkLegacy(_ channel: Int) throws {
@@ -229,7 +392,7 @@ public final class X32MixerService: MixerService, DebugRouteProvider, @unchecked
         return ServiceError("Talkback strip is controlled by Booth Brain", code: .lockedTalkback)
     }
 
-    /// The only place this service sends a set to the console.
+    /// The only place this service sends a strip-surface set. Solo and name writes use their own typed checks above.
     private func send(_ address: String, _ arg: OSCArgument) throws {
         try checkWritable(address)
         client.set(address, arg)
@@ -444,6 +607,15 @@ public final class X32MixerService: MixerService, DebugRouteProvider, @unchecked
             break
         }
         guard let arg = msg.arguments.first else { return }
+        if msg.address.hasPrefix("/-stat/solosw/") {
+            guard let n = Int(msg.address.dropFirst("/-stat/solosw/".count)), X32Solo.range.contains(n),
+                  let d = arg.doubleValue else { return }
+            if d >= 0.5 { solos.insert(n) } else { solos.remove(n) }
+            soloKnown = true
+            synced.insert(msg.address)
+            schedulePublish()
+            return
+        }
         if groupAddresses.contains(msg.address) {
             guard let d = arg.doubleValue else { return }
             groupValues[msg.address] = Int(d)
@@ -477,11 +649,17 @@ public final class X32MixerService: MixerService, DebugRouteProvider, @unchecked
         q.asyncAfter(deadline: .now() + .milliseconds(40)) { [weak self] in
             guard let self else { return }
             self.publishPending = false
+            let dcas = (1...8).map { n -> MixerDCA in
+                let k = Key(kind: .dca, index: n)
+                let s = self.strips[k] ?? Strip()
+                let name = (s.name?.isEmpty == false) ? s.name! : Self.defaultName(k)
+                return MixerDCA(id: n, name: name, muted: !(s.on ?? false), fader: s.fader ?? 0)
+            }
             let state = MixerState(channels: self.order.map { ch in
                 let s = self.strips[Key(kind: .ch, index: ch)] ?? Strip()
                 let name = (s.name?.isEmpty == false) ? s.name! : String(format: "Ch %02d", ch)
                 return MixerChannel(id: ch, name: name, role: s.role, muted: !(s.on ?? false), fader: s.fader ?? 0)
-            })
+            }, dcas: dcas, liveStrips: self.liveStrips, solos: self.soloKnown ? self.solos.sorted() : nil)
             if state != self.lastPublished {
                 self.lastPublished = state
                 self.hub?.publish(mixer: state)

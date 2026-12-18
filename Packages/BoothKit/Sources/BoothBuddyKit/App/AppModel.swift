@@ -37,6 +37,25 @@ public struct PendingConfirm: Equatable, Sendable, Identifiable {
     let message: ClientMessage
 }
 
+/// The four tabs shown once connected. Kept across brief disconnects.
+public enum BoothTab: String, Hashable, CaseIterable, Sendable {
+    case live, audio, room, booth
+}
+
+/// Refresh Names progress on the Audio tab.
+public enum NamesRefreshState: Equatable, Sendable {
+    case idle, refreshing, synced(Date), failed
+}
+
+/// One chip on the Live tab's LIVE STRIPS row.
+public struct LiveStripItem: Equatable, Identifiable, Sendable {
+    public var ref: StripRef
+    public var name: String
+    public var muted: Bool
+    public var id: String { ref.id }
+    public var isDCA: Bool { ref.kind == .dca }
+}
+
 public struct AppAlert: Equatable, Sendable, Identifiable {
     public var id: String
     public var level: AlertLevel
@@ -75,6 +94,16 @@ public final class AppModel {
     public var outputRouteOK = true
     public var outputRouteName = "iPhone"
     public var micPermission: MicPermission = .undetermined
+    /// True only while Listen In plays on the iPhone speaker after the operator confirmed it.
+    public var listeningOnSpeaker = false
+
+    // MARK: Navigation
+    public var selectedTab: BoothTab = .live
+
+    // MARK: Console
+    public var namesRefresh: NamesRefreshState = .idle
+    /// Feature words from welcome. nil = a Brain that predates capabilities.
+    public var capabilities: [String]?
 
     // MARK: Comms
     public var chats: [String: [ChatMessage]] = [:]
@@ -113,6 +142,8 @@ public final class AppModel {
     /// Commands sent with an id and not acked yet, by id.
     @ObservationIgnored private var inFlight: [String: ClientMessage] = [:]
     @ObservationIgnored private var noticeToken = 0
+    /// Callbacks for commands whose screen shows the result itself (no generic notice), by command id.
+    @ObservationIgnored private var ackHandlers: [String: (Ack) -> Void] = [:]
     @ObservationIgnored private let log = Log("AppModel")
     @ObservationIgnored private let defaults = UserDefaults.standard
 
@@ -130,6 +161,9 @@ public final class AppModel {
         self.config = SampleData.clientConfig
         self.me = Peer(clientId: "local", name: "Producer", role: "producer", online: true)
         if preview {
+            snapshot.mixer.dcas = [MixerDCA(id: 1, name: "Band", muted: false, fader: 0.75),
+                                   MixerDCA(id: 2, name: "Vocals", muted: false, fader: 0.75)]
+            snapshot.mixer.solos = []
             connection = .connected(name: "Booth Mac")
             simMode = true
             hasSession = true
@@ -199,9 +233,17 @@ public final class AppModel {
         }
         a.onRouteChange = { [weak self] in
             guard let self, let a = self.audio else { return }
+            let wasOK = self.outputRouteOK
             self.outputRouteOK = a.outputRouteOK
             self.outputRouteName = a.outputRouteName
-            if self.listen.active && !a.outputRouteOK { self.stopListening() }
+            if a.outputRouteOK, self.listeningOnSpeaker {
+                // Headphones / IEMs came back: leave the speaker.
+                self.listeningOnSpeaker = false
+                a.setSpeakerOverride(false)
+            } else if self.listen.active && !a.outputRouteOK && !self.listeningOnSpeaker {
+                self.stopListening()
+                if wasOK { self.showNotice("Headphones / IEMs disconnected. Listen In stopped.") }
+            }
             self.pttRelease()
         }
         a.onInterruption = { [weak self] in self?.pttRelease() }
@@ -292,6 +334,24 @@ public final class AppModel {
         conn?.connect(endpoint: endpoint)
     }
 
+    /// boothbuddy://pair links (system Camera, the in-app scanner, or a tapped link).
+    @discardableResult
+    public func handleOpenURL(_ url: URL) -> Bool {
+        guard let link = PairingLink(url: url) else {
+            log.info("open url ignored scheme=\(url.scheme ?? "none")")
+            return false
+        }
+        connectPaired(link)
+        return true
+    }
+
+    /// Connects to the host:port from a QR code and sends its code in hello first.
+    public func connectPaired(_ link: PairingLink) {
+        log.info("pairing link port=\(link.port)")
+        defaults.set(link.code, forKey: Key.pairCode)
+        connectManual(host: link.host, port: link.port)
+    }
+
     public func submitPairingCode(_ code: String) {
         let c = code.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !c.isEmpty, let endpoint = currentEndpoint else { return }
@@ -350,6 +410,7 @@ public final class AppModel {
         inFlight = [:]
         pendingConfirm = nil
         clockOffsetMs = conn?.clockOffsetMs ?? (w.serverTimeMs - nowMs())
+        capabilities = w.capabilities
         connection = .connected(name: w.brainName)
         if selectedTargetId != "all", !config.talkTargets.contains(where: { $0.id == selectedTargetId }),
            let first = config.talkTargets.first { selectedTargetId = first.id }
@@ -370,6 +431,8 @@ public final class AppModel {
         stopListeningLocally()
         // No offline queue: nothing sent before the drop is resent or confirmed later.
         inFlight = [:]
+        failAckHandlers("Disconnected")
+        if namesRefresh == .refreshing { namesRefresh = .failed }
         pendingConfirm = nil
         if hasSession {
             banner = "Disconnected — talkback auto-muted by Booth Brain"
@@ -424,8 +487,10 @@ public final class AppModel {
         case .alert(let a):
             appendAlert(AppAlert(level: a.level, text: a.text))
         case .devicesState(let d): snapshot.devices = d.devices
-        case .mixerStrips, .mixerLevels:
-            // The phone shows mic channels from mixer.state only.
+        case .mixerStrips(let s):
+            // Names for every input and DCA (Customize Strips, Live chips) and the locked talkback strip.
+            snapshot.strips = s.strips
+        case .mixerLevels:
             break
         case .unknown(let t):
             log.debug("ignored message type=\(t)")
@@ -436,6 +501,7 @@ public final class AppModel {
 
     private func handleAck(_ a: Ack) {
         let message = inFlight.removeValue(forKey: a.id)
+        if let h = ackHandlers.removeValue(forKey: a.id) { h(a); return }
         if a.ok { return }   // includes "deduped"
         let type = message?.type ?? "unknown"
         log.info("command refused type=\(type) id=\(a.id.prefix(8)) code=\(a.code ?? "none")")
@@ -461,6 +527,7 @@ public final class AppModel {
         case .notController: return "You are not the PCO Live controller. Take control first"
         case .lockedTalkback: return "Talkback strip is controlled by Booth Brain"
         case .unsupported: return "Not supported by this Booth Brain"
+        case .talkbackActive: return "Talkback is open. Try again after it closes"
         default: return error ?? "Command failed"
         }
     }
@@ -560,6 +627,10 @@ public final class AppModel {
     }
 
     private func stopListeningLocally() {
+        if listeningOnSpeaker {
+            listeningOnSpeaker = false
+            audio?.setSpeakerOverride(false)
+        }
         player?.stop()
         listenFormat = nil
         listenDelayMs = nil
@@ -616,15 +687,152 @@ public final class AppModel {
     public func can(_ group: String) -> Bool { permissions?.contains(group) == true }
 
     /// Sends a command with an id so the Brain acks it. Dropped while disconnected (no offline queue).
-    private func send(_ message: ClientMessage) {
+    /// With `onAck` the caller shows the result itself (called on main; a 10 s timeout or a drop fails it).
+    private func send(_ message: ClientMessage, onAck: ((Ack) -> Void)? = nil) {
         guard isConnected else {
             log.debug("send dropped type=\(message.type) reason=disconnected")
+            onAck?(Ack(id: "local", ok: false, error: "Not connected", code: "disconnected"))
             return
         }
         let id = UUID().uuidString
         if inFlight.count > 64 { inFlight.removeAll() }
         inFlight[id] = message
+        if let onAck {
+            ackHandlers[id] = onAck
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+                guard let self, let h = self.ackHandlers.removeValue(forKey: id) else { return }
+                self.log.warn("ack timeout type=\(message.type) id=\(id.prefix(8))")
+                h(Ack(id: id, ok: false, error: "No reply from Booth Brain", code: "timeout"))
+            }
+        }
         conn?.send(message, id: id)
+    }
+
+    /// Async form of send(_:onAck:) for screens that wait for the Brain (rename, Save strips).
+    public func perform(_ message: ClientMessage) async -> Ack {
+        await withCheckedContinuation { (c: CheckedContinuation<Ack, Never>) in
+            DispatchQueue.main.async { self.send(message) { c.resume(returning: $0) } }
+        }
+    }
+
+    private func failAckHandlers(_ why: String) {
+        let all = ackHandlers
+        ackHandlers.removeAll()
+        for (id, h) in all { h(Ack(id: id, ok: false, error: why, code: "disconnected")) }
+    }
+
+    /// Feature word from welcome.capabilities.
+    public func has(_ capability: String) -> Bool { capabilities?.contains(capability) == true }
+
+    // MARK: Console: names, solo, Live strips
+
+    /// Mixer link up (ok or degraded). Refresh Names and rename are disabled otherwise.
+    public var mixerOnline: Bool {
+        if let d = snapshot.devices?.first(where: { $0.id == "mixer" }) { return d.state == .ok || d.state == .degraded }
+        guard let l = link(.mixer) else { return isConnected }
+        return l.status == .connected || l.status == .sim
+    }
+
+    /// The locked talkback strip (read-only everywhere).
+    public var talkbackStrip: MixerStrip? { snapshot.strips?.first { $0.locked == true && $0.kind != .main } }
+
+    public var solos: [Int] { snapshot.mixer.solos ?? [] }
+    public func isSoloed(channel: Int) -> Bool { X32Solo.index(.ch, channel).map(solos.contains) ?? false }
+
+    /// A listen mix that carries the console's solo bus.
+    public static func isSoloBus(_ m: ListenMix) -> Bool {
+        m.id.lowercased().contains("solo") || m.name.lowercased().contains("solo")
+    }
+    public var hasSoloBus: Bool { config.listenMixes.contains(where: Self.isSoloBus) }
+
+    /// Display name of a solo switch: the strip's console name when known.
+    public func soloName(_ index: Int) -> String {
+        if let (k, n) = X32Solo.strip(index) {
+            if k == .ch, let c = snapshot.mixer.channels.first(where: { $0.id == n }) { return c.name }
+            if let s = snapshot.strips?.first(where: { $0.kind == k && $0.index == n }) { return s.name }
+        }
+        return X32Solo.label(index)
+    }
+
+    /// Pull to refresh: same as refreshNames(), awaited.
+    @MainActor
+    public func refreshNamesNow() async {
+        guard mixerOnline, isConnected, namesRefresh != .refreshing else { return }
+        namesRefresh = .refreshing
+        let a = await perform(.mixerRefreshNames)
+        if !a.ok { log.info("names refresh failed code=\(a.code ?? "none")") }
+        namesRefresh = a.ok ? .synced(Date()) : .failed
+    }
+
+    public func refreshNames() {
+        guard mixerOnline, namesRefresh != .refreshing else { return }
+        namesRefresh = .refreshing
+        send(.mixerRefreshNames) { [weak self] a in
+            guard let self else { return }
+            if !a.ok { self.log.info("names refresh failed code=\(a.code ?? "none")") }
+            self.namesRefresh = a.ok ? .synced(Date()) : .failed
+        }
+    }
+
+    /// nil when the console confirmed the new name; otherwise plain words for the inline notice.
+    public func rename(channel: Int, to name: String) async -> String? {
+        let a = await perform(.mixerRename(MixerRename(channel: channel, name: name)))
+        if a.ok { return nil }
+        let code = a.code.flatMap(AckCode.init(rawValue:))
+        if code == .readbackMismatch { return "\(a.error ?? "Console shows a different name"). Check the M32R." }
+        if code == .talkbackActive { return "Talkback is open. Rename after it closes." }
+        return Self.plainText(code: code, type: "mixer.rename", error: a.error)
+    }
+
+    public func toggleSolo(_ index: Int) {
+        send(.mixerSetSolo(MixerSetSolo(index: index, on: !solos.contains(index))))
+    }
+
+    public func clearSolo() { send(.mixerClearSolo) }
+
+    public func setStrip(_ ref: StripRef, muted: Bool) {
+        send(.mixerSetStrip(SetStrip(kind: ref.stripKind, index: ref.index, muted: muted)))
+    }
+
+    /// Console name for an input or DCA, falling back to "Ch N" / "DCA N".
+    public func stripName(_ ref: StripRef) -> String {
+        switch ref.kind {
+        case .ch:
+            if let c = snapshot.mixer.channels.first(where: { $0.id == ref.index }) { return c.name }
+        case .dca:
+            if let d = snapshot.mixer.dcas?.first(where: { $0.id == ref.index }) { return d.name }
+        }
+        return snapshot.strips?.first { $0.kind == ref.stripKind && $0.index == ref.index }?.name ?? ref.label
+    }
+
+    private func stripMuted(_ ref: StripRef) -> Bool {
+        switch ref.kind {
+        case .ch:
+            if let c = snapshot.mixer.channels.first(where: { $0.id == ref.index }) { return c.muted }
+        case .dca:
+            if let d = snapshot.mixer.dcas?.first(where: { $0.id == ref.index }) { return d.muted }
+        }
+        return snapshot.strips?.first { $0.kind == ref.stripKind && $0.index == ref.index }?.muted ?? true
+    }
+
+    /// Saved Live strips, or the configured mic channels before anyone customized them.
+    public var liveStripRefs: [StripRef] {
+        if let ids = snapshot.mixer.liveStrips, !ids.isEmpty { return ids.compactMap(StripRef.init) }
+        return snapshot.mixer.channels.map { StripRef(kind: .ch, index: $0.id) }
+    }
+
+    public var liveStripItems: [LiveStripItem] {
+        liveStripRefs.map { LiveStripItem(ref: $0, name: stripName($0), muted: stripMuted($0)) }
+    }
+
+    /// nil on success, else plain words.
+    public func saveLiveStrips(_ refs: [StripRef]) async -> String? {
+        let a = await perform(.mixerSetLiveStrips(MixerLiveStrips(strips: refs.map(\.id))))
+        return a.ok ? nil : Self.plainText(code: a.code.flatMap(AckCode.init(rawValue:)), type: "mixer.setLiveStrips", error: a.error)
+    }
+
+    public func setPinned(cueId: String, pinned: Bool) {
+        send(.lightingSetPinned(LightingSetPinned(cueId: cueId, pinned: pinned)))
     }
 
     public func toggleMute(channel: Int) {
@@ -647,6 +855,9 @@ public final class AppModel {
     }
     public func releasePCOControl() { send(.pcoControl(PCOControl(action: .release))) }
     public func triggerSlide(_ action: SlideAction) { send(.ppTrigger(PPTrigger(action: action))) }
+    public func triggerSlide(index: Int) {
+        send(.ppTriggerIndex(PPTriggerIndex(index: index, presentationUUID: snapshot.pp.presentationUUID)))
+    }
     public func sendStageMessage(_ text: String) { send(.ppStageMessage(StageMessage(text: text))) }
     public func clearStageMessage() { send(.ppClearStageMessage) }
     public func triggerCue(_ id: String) { send(.lightingTrigger(LightingTrigger(cueId: id))) }
@@ -668,14 +879,18 @@ public final class AppModel {
         (ptt.state == .open || ptt.state == .opening) && ptt.holderClientId != nil && ptt.holderClientId != me.clientId
     }
 
-    public func setListen(_ on: Bool) {
+    /// Listen In needs headphones / IEMs unless the operator confirmed the iPhone speaker (`allowSpeaker`).
+    public func setListen(_ on: Bool, allowSpeaker: Bool = false) {
         if on {
-            guard outputRouteOK else {
-                appendAlert(AppAlert(level: .warn, text: "Connect headphones to listen in"))
+            guard outputRouteOK || allowSpeaker else {
+                showNotice("Connect headphones / IEMs to listen in")
                 return
             }
             do {
                 try audio?.activate()
+                let speaker = !outputRouteOK && allowSpeaker
+                audio?.setSpeakerOverride(speaker)
+                listeningOnSpeaker = speaker
             } catch {
                 log.warn("audio activate failed error=\(errorCode(error))")
                 appendAlert(AppAlert(level: .warn, text: "Could not start audio"))
@@ -688,9 +903,10 @@ public final class AppModel {
         }
     }
 
+    /// Switching mix while listening restarts listen-in on the new mix; otherwise it only selects it.
     public func selectMix(_ id: String) {
         selectedMixId = id
-        if listen.active, outputRouteOK { send(.listenStart(ListenStart(mixId: id))) }
+        if listen.active, outputRouteOK || listeningOnSpeaker { send(.listenStart(ListenStart(mixId: id))) }
     }
 
     public func selectTarget(_ id: String) { selectedTargetId = id }

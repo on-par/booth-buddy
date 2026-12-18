@@ -50,6 +50,11 @@ public enum AckCode: String, Codable, Equatable, Sendable {
     case deduped
     case unknownType = "unknown_type"
     case failed
+    // Added after v1
+    /// Refused while talkback is opening, open or closing (e.g. a console rename).
+    case talkbackActive = "talkback_active"
+    /// The console answered, but with a different value than the one sent.
+    case readbackMismatch = "readback_mismatch"
 }
 
 // MARK: Mixer

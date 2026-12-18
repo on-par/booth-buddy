@@ -120,6 +120,9 @@ public final class SimX32Server: SimConsoleDebug, DebugRouteProvider, @unchecked
             params["/dca/\(d)/fader"] = .float(0.75)
         }
         for g in 1...6 { params["/config/mute/\(g)"] = .int(0) }
+        // Solo switches 01-80 and the clear-all trigger (a set to it turns every switch off).
+        for i in X32Solo.range { if let a = X32Solo.address(i) { params[a] = .int(0) } }
+        params[X32Solo.clearAddress] = .int(0)
         params["/main/st/config/name"] = .string("Main LR")
         params["/main/st/mix/on"] = .int(1)
         params["/main/st/mix/fader"] = .float(0.75)
@@ -175,6 +178,15 @@ public final class SimX32Server: SimConsoleDebug, DebugRouteProvider, @unchecked
         case .float: guard let d = arg.doubleValue else { return }; value = .float(Float(min(1, max(0, d))))
         case .string: guard let s = arg.stringValue else { return }; value = .string(s)
         case .blob: return
+        }
+        if m.address == X32Solo.clearAddress {
+            // Like the console's Clear Solo: every switch that is on turns off and every subscriber hears it.
+            for i in X32Solo.range {
+                guard let a = X32Solo.address(i), params[a]?.doubleValue == 1 else { continue }
+                params[a] = .int(0)
+                echo(a, .int(0), except: nil)
+            }
+            return
         }
         params[m.address] = value
         var times = setLog[m.address] ?? []

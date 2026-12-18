@@ -67,6 +67,19 @@ public final class OSCLightingService: LightingService, DebugRouteProvider, @unc
     public func next(by: String) async throws { try await step("next", by: by) }
     public func previous(by: String) async throws { try await step("previous", by: by) }
 
+    /// Stars / unstars one cue. The router persists the same change to config.json.
+    public func setPinned(cueId: String, pinned: Bool) throws {
+        lock.lock()
+        guard let i = config.cues.firstIndex(where: { $0.id == cueId }) else {
+            lock.unlock()
+            log.warn("pin refused reason=unknown_cue id=\(cueId)")
+            throw ServiceError("Unknown cue")
+        }
+        config.cues[i].pinned = pinned ? true : nil
+        lock.unlock()
+        publishState()
+    }
+
     private enum Plan { case osc(String, [OSCArgument]); case midi(MIDIRoute) }
     private struct MIDIRoute { var out: LightingMIDIOutput; var channel: Int; var note: Int }
 
@@ -211,8 +224,12 @@ public final class OSCLightingService: LightingService, DebugRouteProvider, @unc
     private func publishState() {
         lock.lock()
         let cfg = config
-        let s = LightingState(cues: cfg.cues.map { LightCue(id: $0.id, name: $0.name, subtitle: $0.subtitle,
-                                                            transport: $0.transport ?? "osc") },
+        let s = LightingState(cues: cfg.cues.map {
+                                  LightCue(id: $0.id, name: $0.name, subtitle: $0.subtitle, transport: $0.transport ?? "osc",
+                                           page: $0.page.flatMap { $0.isEmpty ? nil : $0 },
+                                           isPinned: $0.pinned == true ? true : nil,
+                                           confirmBeforeFire: ($0.confirmBeforeFire ?? LightkeyCatalog.looksDestructive($0.name)) ? true : nil)
+                              },
                               lastCueId: lastCueId, lastSentMs: lastSentMs, confirmed: false,
                               lastAction: lastAction, lastSentBy: lastSentBy, observed: observed,
                               nextConfigured: !(cfg.nextAddress ?? "").isEmpty,

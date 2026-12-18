@@ -256,7 +256,8 @@ public final class BrainRuntime: @unchecked Sendable {
                                      chat: chat, flight: flight, simConsole: simConsole)
         self.services = services
         bootCleanup = []
-        let router = CommandRouter(hub: hub, services: services, policy: policy)
+        let router = CommandRouter(hub: hub, services: services, policy: policy,
+                                   persist: { [weak self] edit in self?.persistRuntimeEdit(edit) })
         self.router = router
 
         // 8. WebSocket listener + Bonjour, then loopback debug routes
@@ -296,6 +297,21 @@ public final class BrainRuntime: @unchecked Sendable {
         services = nil; router = nil; hub = nil
         isRunning = false
         log.info("Booth Brain stopped")
+    }
+
+    /// Runtime edits (Lightkey pins, Live strips) without a restart: applied to the file as it is on disk (never the
+    /// CLI overrides held in memory) and to the running config. Skipped, logged, when the file is missing or broken.
+    private let persistLock = SimpleLock()
+    func persistRuntimeEdit(_ edit: (inout BrainConfig) -> Void) {
+        persistLock.lock(); defer { persistLock.unlock() }
+        let url = configURL
+        if var disk = BrainConfig.loadExisting(from: url) {
+            edit(&disk)
+            disk.save(to: url)
+        }
+        var live = config
+        edit(&live)
+        config = live
     }
 
     private func waitForMixer(_ mixer: MixerService, timeoutMs: Int) async {

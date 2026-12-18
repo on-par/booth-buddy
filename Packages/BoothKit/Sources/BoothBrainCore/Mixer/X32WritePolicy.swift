@@ -1,6 +1,9 @@
 // Every console write outside the talkback gate passes through here. Default deny: only the exact on/mute and
 // fader addresses of the mixer surface are writable. The talkback strip, sends, LR/mono assigns, talkback config,
-// actions (scene/snippet recall), status, routing and headamps are never writable.
+// actions (scene/snippet recall), status, routing and headamps are never writable through check().
+// Two narrow, typed exceptions have their own checks, so check() itself stays unchanged:
+//   checkName: /ch/NN/config/name with a 1-12 printable-ASCII value (input channels only, never the talkback strip);
+//   checkSolo: /-stat/solosw/NN (01-80, never the talkback strip's switch) and /-stat/clear/solo.
 import Foundation
 
 public struct X32WritePolicy: Sendable {
@@ -66,6 +69,39 @@ public struct X32WritePolicy: Sendable {
         guard let t = talkback else { return kind == .ch || kind == .auxin }
         return t.0 == kind && t.1 == index
     }
+
+    /// Scribble-strip rename. Exactly "/ch/NN/config/name" (two digits, 01-32), not the talkback strip in any
+    /// spelling, and a value of 1-12 printable ASCII characters.
+    public func checkName(_ address: String, value: String) -> Verdict {
+        let a = address.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let parts = a.split(separator: "/").map(String.init)
+        if let head = parts.first, head == "ch" || head == "auxin", parts.count >= 2 {
+            if !talkbackPrefixValid { return .talkback }
+            if let t = talkback, t.0.rawValue == head, Int(parts[1]) == t.1 { return .talkback }
+        }
+        guard parts.count == 4, parts[0] == "ch", parts[1].count == 2, let n = Int(parts[1]), (1...32).contains(n),
+              parts[2] == "config", parts[3] == "name", a == String(format: "/ch/%02d/config/name", n) else {
+            return .deny("not a channel name")
+        }
+        guard ScribbleName.isValid(value) else { return .deny("name must be 1-12 printable ASCII characters") }
+        return .allow
+    }
+
+    /// Solo switches. "/-stat/solosw/NN" (two digits, 01-80) except the talkback strip's switch, or "/-stat/clear/solo".
+    /// With an unparseable talkback prefix every ch and aux-in switch (01-40) is refused (fail closed).
+    public func checkSolo(_ address: String) -> Verdict {
+        let a = address.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if a == X32Solo.clearAddress { return .allow }
+        let parts = a.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 4, parts[0] == "", parts[1] == "-stat", parts[2] == "solosw", parts[3].count == 2,
+              let n = Int(parts[3]), X32Solo.range.contains(n) else { return .deny("not a solo switch") }
+        if let tb = talkbackSolo, tb == n { return .talkback }
+        if !talkbackPrefixValid, (1...40).contains(n) { return .talkback }
+        return .allow
+    }
+
+    /// The talkback strip's solo switch number, or nil when the prefix is unparseable.
+    public var talkbackSolo: Int? { talkback.flatMap { X32Solo.index($0.0, $0.1) } }
 
     public func check(_ address: String) -> Verdict {
         let a = address.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

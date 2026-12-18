@@ -46,11 +46,15 @@ public struct BrainConfig: Codable, Equatable, Sendable {
         public var mode: DeviceMode?
         /// Main LR / mono writes ship disarmed.
         public var allowMain = false
+        // Added after v1 (optional)
+        /// Ordered Live-tab strips ("ch/5", "dca/2"), edited from the phone or console. nil = the configured channels.
+        public var liveStrips: [String]?
         public init() {}
         public init(from d: Decoder) throws {
             let c = try d.container(keyedBy: CodingKeys.self); let z = Mixer()
             host = c.v(.host, z.host); port = c.v(.port, z.port); channels = c.v(.channels, z.channels)
             mode = c.v(.mode, nil as DeviceMode?); allowMain = c.v(.allowMain, z.allowMain)
+            liveStrips = c.v(.liveStrips, nil as [String]?)
         }
     }
 
@@ -172,12 +176,18 @@ public struct BrainConfig: Codable, Equatable, Sendable {
         public var midiNote: Int?
         /// Allows a MIDI note inside the ProPresenter-reserved ranges.
         public var shareWithProPresenter: Bool?
+        /// Starred on a phone (lighting.setPinned). nil = not pinned.
+        public var pinned: Bool?
+        /// Clients confirm before sending. nil = derived from the name (e.g. "Blackout").
+        public var confirmBeforeFire: Bool?
         public init(id: String, name: String, subtitle: String? = nil, address: String, args: [Double]? = nil,
                     page: String? = nil, cue: String? = nil, transport: String? = nil, midiChannel: Int? = nil,
-                    midiNote: Int? = nil, shareWithProPresenter: Bool? = nil) {
+                    midiNote: Int? = nil, shareWithProPresenter: Bool? = nil, pinned: Bool? = nil,
+                    confirmBeforeFire: Bool? = nil) {
             self.id = id; self.name = name; self.subtitle = subtitle; self.address = address; self.args = args
             self.page = page; self.cue = cue; self.transport = transport; self.midiChannel = midiChannel
             self.midiNote = midiNote; self.shareWithProPresenter = shareWithProPresenter
+            self.pinned = pinned; self.confirmBeforeFire = confirmBeforeFire
         }
         public init(from d: Decoder) throws {
             let c = try d.container(keyedBy: CodingKeys.self)
@@ -186,6 +196,7 @@ public struct BrainConfig: Codable, Equatable, Sendable {
             page = c.v(.page, nil as String?); cue = c.v(.cue, nil as String?); transport = c.v(.transport, nil as String?)
             midiChannel = c.v(.midiChannel, nil as Int?); midiNote = c.v(.midiNote, nil as Int?)
             shareWithProPresenter = c.v(.shareWithProPresenter, nil as Bool?)
+            pinned = c.v(.pinned, nil as Bool?); confirmBeforeFire = c.v(.confirmBeforeFire, nil as Bool?)
         }
     }
 
@@ -366,6 +377,19 @@ public struct BrainConfig: Codable, Equatable, Sendable {
         cfg.save(to: url)
         log.info("wrote default config (all simulators on)")
         return cfg
+    }
+
+    /// The file as it is on disk, or nil when it is missing or does not parse (logged). Runtime edits (pins, Live
+    /// strips) start from this so they never write CLI overrides or defaults over a file the operator must fix.
+    public static func loadExisting(from url: URL) -> BrainConfig? {
+        guard let data = FileManager.default.contents(atPath: url.path) else {
+            Log("BrainConfig").warn("runtime edit skipped path=config.json reason=missing")
+            return nil
+        }
+        do { return try JSONDecoder().decode(BrainConfig.self, from: data) } catch {
+            Log("BrainConfig").warn("runtime edit skipped path=config.json error=\(errorCode(error))")
+            return nil
+        }
     }
 
     public func save(to url: URL = BrainConfig.defaultPath) {

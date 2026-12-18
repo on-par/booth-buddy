@@ -1,4 +1,4 @@
-// Hero card: current PCO Live item, 64 pt countdown, Advance.
+// Hero card: NOW · PCO LIVE item, 64 pt countdown, Previous / Advance. Tapping the item opens the Booth tab.
 import SwiftUI
 import BoothProtocol
 import BoothDesign
@@ -6,19 +6,25 @@ import BoothDesign
 struct NowPlayingCard: View {
     @Environment(AppModel.self) private var model
     @State private var confirmAdvance = false
+    @State private var confirmPrevious = false
 
     var body: some View {
         Card(padding: Theme.Space.s) {
             VStack(alignment: .leading, spacing: Theme.Space.s) {
-                NavigationLink(value: Route.serviceFlow) { content }
+                Button { model.selectedTab = .booth } label: { content }
                     .buttonStyle(.plain)
-                    .accessibilityHint("Opens Service Flow")
+                    .accessibilityHint("Opens the Booth tab")
                 actionRow
             }
         }
         .confirmationDialog("Advance PCO Live? This moves the service for everyone.",
                             isPresented: $confirmAdvance, titleVisibility: .visible) {
             Button("Advance") { model.advancePCO() }
+            Button("Cancel", role: .cancel) {}
+        }
+        .confirmationDialog("Go back one item in PCO Live? This moves the service for everyone.",
+                            isPresented: $confirmPrevious, titleVisibility: .visible) {
+            Button("Previous") { model.previousPCO() }
             Button("Cancel", role: .cancel) {}
         }
     }
@@ -48,7 +54,7 @@ struct NowPlayingCard: View {
                 }
             } else {
                 Text("Nothing live").font(Theme.Font.title).foregroundStyle(Theme.Palette.text2)
-                Text("Service Flow shows the full plan.")
+                Text("The Booth tab shows the full plan.")
                     .font(Theme.Font.callout).foregroundStyle(Theme.Palette.text3)
             }
         }
@@ -108,12 +114,25 @@ struct NowPlayingCard: View {
     }
 
     private var actionRow: some View {
-        HStack {
+        let blocked = model.currentItem == nil || model.snapshot.pco.canControl == false
+        return HStack(spacing: Theme.Space.xs) {
+            Button { confirmPrevious = true } label: {
+                Label("Previous", systemImage: "backward.fill")
+                    .font(Theme.Font.headline)
+                    .foregroundStyle(Theme.Palette.text)
+                    .frame(maxWidth: .infinity, minHeight: Theme.Size.advance)
+                    .background(Theme.Palette.surface2, in: Capsule())
+                    .overlay(Capsule().stroke(Theme.Palette.hairlineStrong, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .frame(maxWidth: 140)
+            .disabled(blocked || model.snapshot.pco.currentIndex == 0)
+            .opacity(blocked || model.snapshot.pco.currentIndex == 0 ? 0.4 : 1)
             PrimaryPillButton("Advance", systemImage: "forward.fill", fullWidth: true) {
                 confirmAdvance = true
             }
-            .disabled(model.currentItem == nil || model.snapshot.pco.canControl == false)
-            .opacity(model.currentItem == nil || model.snapshot.pco.canControl == false ? 0.4 : 1)
+            .disabled(blocked)
+            .opacity(blocked ? 0.4 : 1)
         }
     }
 }

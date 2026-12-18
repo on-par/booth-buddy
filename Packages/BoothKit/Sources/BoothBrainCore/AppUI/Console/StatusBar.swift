@@ -1,7 +1,9 @@
-// Status bar: role, Host, connection, service clock, device health, ON AIR, pairing (Host only).
+// Status bar: role, Host, connection, service clock, device health, ON AIR, Pair iPhone (Host only).
 import SwiftUI
 import AppKit
 import Darwin
+import CoreImage
+import CoreImage.CIFilterBuiltins
 import BoothDesign
 
 public struct StatusBar: View {
@@ -32,11 +34,11 @@ public struct StatusBar: View {
                 TagPill("OFF AIR", color: Theme.Palette.text3)
             }
             if store.isLocalHost {
-                Button { showPairing.toggle() } label: { Image(systemName: "key") }
+                Button { showPairing.toggle() } label: { Label("Pair iPhone", systemImage: "qrcode") }
                     .buttonStyle(.borderless)
-                    .help("Pairing code and address")
-                    .accessibilityLabel("Show pairing code")
-                    .popover(isPresented: $showPairing, arrowEdge: .bottom) { StatusPairingPopover() }
+                    .help("Pair an iPhone with a QR code or the pairing code")
+                    .accessibilityLabel("Pair iPhone")
+                    .popover(isPresented: $showPairing, arrowEdge: .bottom) { PairingPopover(store: store) }
             }
         }
         .padding(.horizontal, Theme.Space.s).padding(.vertical, Theme.Space.xs)
@@ -77,24 +79,103 @@ private func elapsedText(_ ms: Int64) -> String {
     return h > 0 ? String(format: "%d:%02d:%02d", h, m, sec) : String(format: "%d:%02d", m, sec)
 }
 
-private struct StatusPairingPopover: View {
+/// 340 pt Pair iPhone popover: a QR code of boothbuddy://pair?host=&port=&code=&name= (the short pairing code only,
+/// never a secret), the code and address for manual entry, and how many iPhones are connected.
+private struct PairingPopover: View {
+    let store: ConsoleStore
     @State private var address = firstLANAddress()
+    @State private var copied = false
+
+    private static let popoverBg = Color(hex: 0x1A1D22)
+    private var code: String { BrainRuntime.shared.pairingCode }
+    private var port: Int { BrainRuntime.shared.config.port }
+    private var link: PairingLink? {
+        address.map { PairingLink(host: $0, port: UInt16(clamping: port), code: code, name: store.brainName) }
+    }
+    /// Online phones: every peer except Host / Remote console windows.
+    private var phoneCount: Int { store.snapshot.presence.filter { $0.online && $0.role != "console" }.count }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.xs) {
-            SectionHeader("Pairing code")
-            Text(BrainRuntime.shared.pairingCode)
-                .font(Theme.Font.hero).kerning(6).foregroundStyle(Theme.Palette.text)
+        VStack(spacing: Theme.Space.s) {
+            VStack(spacing: 2) {
+                Text("Pair iPhone").font(Theme.Font.headline).foregroundStyle(Theme.Palette.text)
+                Text("Scan with the Booth Buddy app or the Camera app.")
+                    .font(Theme.Font.footnote).foregroundStyle(Theme.Palette.text2).multilineTextAlignment(.center)
+            }
+            if let url = link?.url, let image = QRCodeImage.make(url.absoluteString) {
+                Image(nsImage: image)
+                    .interpolation(.none)
+                    .resizable()
+                    .frame(width: 236 - 36, height: 236 - 36)
+                    .padding(18)
+                    .frame(width: 236, height: 236)
+                    .background(Color.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .accessibilityLabel("Pairing QR code for \(store.brainName)")
+            } else {
+                VStack(spacing: Theme.Space.xs) {
+                    Image(systemName: "wifi.slash").font(.system(size: 28)).foregroundStyle(Theme.Palette.warning)
+                    Text("No network").font(Theme.Font.headline).foregroundStyle(Theme.Palette.text)
+                    Text("Connect this Mac to the booth network, then reopen this to show the QR code.")
+                        .font(Theme.Font.footnote).foregroundStyle(Theme.Palette.text2).multilineTextAlignment(.center)
+                    Button("Try again") { address = firstLANAddress() }
+                }
+                .frame(width: 236, height: 236)
+                .background(Theme.Palette.surface2, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            HStack(spacing: Theme.Space.xs) {
+                Rectangle().fill(Theme.Palette.hairlineStrong).frame(height: 1)
+                Text("or enter manually").font(Theme.Font.caption).foregroundStyle(Theme.Palette.text3).fixedSize()
+                Rectangle().fill(Theme.Palette.hairlineStrong).frame(height: 1)
+            }
+            Text(code)
+                .font(.system(size: 40, weight: .bold).monospacedDigit())
+                .tracking(8)
+                .foregroundStyle(Theme.Palette.text)
                 .textSelection(.enabled)
-            Text("\(address ?? "No network"):\(BrainRuntime.shared.config.port)")
-                .font(Theme.Font.callout.monospacedDigit()).foregroundStyle(Theme.Palette.text2)
-                .textSelection(.enabled)
-            Divider()
-            Button("Reveal logs in Finder") {
-                NSWorkspace.shared.activateFileViewerSelecting([BrainConfig.supportDirectory])
+                .accessibilityLabel("Pairing code \(code.map(String.init).joined(separator: " "))")
+            HStack(spacing: Theme.Space.xs) {
+                Text("\(address ?? "No network"):\(port)")
+                    .font(Theme.Font.callout.monospacedDigit()).foregroundStyle(Theme.Palette.text2)
+                    .textSelection(.enabled)
+                Button(copied ? "Copied" : "Copy") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString("\(address ?? ""):\(port)", forType: .string)
+                    copied = true
+                }
+                .disabled(address == nil)
+            }
+            Divider().overlay(Theme.Palette.hairline)
+            HStack {
+                StatusDot(phoneCount > 0 ? Theme.Palette.ready : Theme.Palette.text3)
+                Text(phoneCount == 1 ? "1 iPhone connected" : "\(phoneCount) iPhones connected")
+                    .font(Theme.Font.footnote).foregroundStyle(Theme.Palette.text2)
+                Spacer()
+                Button("Reveal logs") { NSWorkspace.shared.activateFileViewerSelecting([BrainConfig.supportDirectory]) }
+                    .buttonStyle(.link).font(Theme.Font.footnote)
             }
         }
         .padding(Theme.Space.s)
-        .frame(minWidth: 280, alignment: .leading)
+        .frame(width: 340)
+        .background(Self.popoverBg, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+}
+
+/// Native CoreImage QR code (error correction M), returned at its module size; the view scales it nearest-neighbour.
+enum QRCodeImage {
+    static func make(_ text: String) -> NSImage? {
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(text.utf8)
+        filter.correctionLevel = "M"
+        guard let out = filter.outputImage else {
+            Log("StatusBar").warn("qr generate failed bytes=\(text.utf8.count)")
+            return nil
+        }
+        let scaled = out.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
+        guard let cg = CIContext(options: [.useSoftwareRenderer: false]).createCGImage(scaled, from: scaled.extent) else {
+            Log("StatusBar").warn("qr render failed")
+            return nil
+        }
+        return NSImage(cgImage: cg, size: NSSize(width: scaled.extent.width, height: scaled.extent.height))
     }
 }
 

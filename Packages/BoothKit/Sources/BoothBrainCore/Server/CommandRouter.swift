@@ -7,9 +7,12 @@ import Foundation
 /// Role -> permission groups, confirm and freshness rules. Pure values; built from BrainConfig.
 public struct CommandPolicy: Sendable {
     public static let allGroups = ["mixer.mics", "mixer.full", "pp.basic", "pp.jump", "pco", "lighting", "listen", "ptt",
-                                   "ptt.kill", "chat", "flight", "atem.preview", "atem.cut", "atem.macro", "atem.stream"]
+                                   "ptt.kill", "chat", "flight", "atem.preview", "atem.cut", "atem.macro", "atem.stream",
+                                   "mixer.solo", "mixer.names", "mixer.dca", "mixer.layout"]
+    /// mixer.solo (monitor solo, never the room mix), mixer.names (scribble strips), mixer.dca (DCA mute only, the
+    /// phone confirms first) and mixer.layout (Live-tab strip list) were added after v1 for the phone's Audio and Live tabs.
     public static let producerDefault = ["mixer.mics", "pp.basic", "pco", "lighting", "listen", "ptt", "ptt.kill", "chat",
-                                         "flight", "atem.preview"]
+                                         "flight", "atem.preview", "mixer.solo", "mixer.names", "mixer.dca", "mixer.layout"]
     /// Commands older (or further ahead) than this on the Brain clock are refused with stale_command.
     public static let maxCommandAgeMs: Int64 = 2000
     public static let dedupeWindowMs: Int64 = 300
@@ -54,12 +57,17 @@ public struct CommandPolicy: Sendable {
         guard let t = talkbackStrip else { return false }
         return t.0 == kind && t.1 == index
     }
+
+    /// The talkback strip's solo switch (X32Solo index).
+    public var talkbackSolo: Int? { talkbackStrip.flatMap { X32Solo.index($0.0, $0.1) } }
 }
 
 public final class CommandRouter: @unchecked Sendable {
     public let policy: CommandPolicy
     private let hub: Hub
     private let services: BrainServices
+    /// Saves a runtime edit (pins, Live strips) to config.json. Called after the service accepted it.
+    private let persist: (@escaping @Sendable (inout BrainConfig) -> Void) -> Void
     private let log = Log("Router")
 
     private let lock = SimpleLock()
@@ -68,8 +76,9 @@ public final class CommandRouter: @unchecked Sendable {
     private var recentIds: [String: Int64] = [:]
     private var pendingTouch: [String: (SetStrip, String?)] = [:]
 
-    public init(hub: Hub, services: BrainServices, policy: CommandPolicy) {
-        self.hub = hub; self.services = services; self.policy = policy
+    public init(hub: Hub, services: BrainServices, policy: CommandPolicy,
+                persist: @escaping (@escaping @Sendable (inout BrainConfig) -> Void) -> Void = { _ in }) {
+        self.hub = hub; self.services = services; self.policy = policy; self.persist = persist
     }
 
     /// One parsed command: what it needs and what it does.
@@ -168,6 +177,8 @@ public final class CommandRouter: @unchecked Sendable {
         case .mixerSetStrip(let c):
             if policy.isTalkbackStrip(c.kind, c.index) { refuseLocked(id, peer, m); return nil }
             spec.group = c.kind == .ch && policy.micChannels.contains(c.index) ? "mixer.mics" : "mixer.full"
+            // A DCA mute on its own (the Live strips chip) is its own group; DCA faders stay mixer.full.
+            if c.kind == .dca && c.fader == nil && c.muted != nil { spec.group = "mixer.dca" }
             spec.device = "mixer"
             spec.atMs = c.atMs
             if c.kind == .main {
@@ -193,6 +204,42 @@ public final class CommandRouter: @unchecked Sendable {
             hub.setLevelsSubscription(clientId: peer.clientId, on: c.levels)
             ack(id, peer, ok: true)
             return nil
+        case .mixerSetSolo(let c):
+            if let tb = policy.talkbackSolo, tb == c.index { refuseLocked(id, peer, m); return nil }
+            spec.group = "mixer.solo"; spec.device = "mixer"; spec.dedupeKey = "mixer.solo.\(c.index).\(c.on)"
+            spec.op = { try await s.mixer.setSolo(index: c.index, on: c.on) }
+        case .mixerClearSolo:
+            spec.group = "mixer.solo"; spec.device = "mixer"; spec.dedupeKey = "mixer.clearSolo"
+            spec.op = { try await s.mixer.clearSolo() }
+        case .mixerRefreshNames:
+            // Read-only, on its own lane so a slow console never delays mutes behind it.
+            spec.device = "mixer.read"; spec.dedupeKey = "mixer.refreshNames"
+            spec.op = { _ = try await s.mixer.refreshNames() }
+        case .mixerRename(let c):
+            if policy.isTalkbackStrip(.ch, c.channel) { refuseLocked(id, peer, m); return nil }
+            if BrainRuntime.isTalking(s.talkback.currentState.state) {
+                refuse(id, peer, m, .talkbackActive, "Talkback is open. Rename after it closes")
+                return nil
+            }
+            spec.group = "mixer.names"; spec.device = "mixer"
+            spec.flight = (.mixer, "Ch \(c.channel) renamed")
+            spec.op = {
+                // Re-checked when the lane runs: talkback may have opened while this waited.
+                if BrainRuntime.isTalking(s.talkback.currentState.state) {
+                    throw ServiceError("Talkback is open. Rename after it closes", code: .talkbackActive)
+                }
+                try await s.mixer.rename(channel: c.channel, name: c.name)
+            }
+        case .mixerSetLiveStrips(let c):
+            spec.group = "mixer.layout"; spec.device = "config"
+            let persist = self.persist
+            let prefix = "/" + (policy.talkbackStrip.map { "\($0.0.rawValue)/\($0.1)" } ?? "")
+            spec.op = {
+                let ids: [String]? = c.strips.isEmpty ? nil : c.strips
+                try s.mixer.setLiveStrips(ids)
+                let stored = X32MixerService.liveStripsForConfig(ids, talkbackPrefix: prefix)
+                persist { $0.mixer.liveStrips = stored }
+            }
 
         // Presentation
         case .ppTrigger(let c):
@@ -236,6 +283,17 @@ public final class CommandRouter: @unchecked Sendable {
         case .lightingPrevious:
             spec.group = "lighting"; spec.device = "lighting"; spec.dedupeKey = "lighting.previous"
             spec.op = { try await s.lighting.previous(by: peer.name) }
+        case .lightingSetPinned(let c):
+            spec.group = "lighting"; spec.device = "config"
+            let persist = self.persist
+            spec.op = {
+                try s.lighting.setPinned(cueId: c.cueId, pinned: c.pinned)
+                persist { cfg in
+                    if let i = cfg.lighting.cues.firstIndex(where: { $0.id == c.cueId }) {
+                        cfg.lighting.cues[i].pinned = c.pinned ? true : nil
+                    }
+                }
+            }
 
         // Switcher. Every write is not_armed unless atem.controlArmed (the simulator is always armed).
         case .atemSetPreview(let c):

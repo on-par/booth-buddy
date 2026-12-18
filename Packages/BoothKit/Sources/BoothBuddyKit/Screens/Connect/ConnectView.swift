@@ -1,12 +1,16 @@
-// Connect screen: discovered Brains, manual host and port, pairing code entry.
+// Connect screen: Scan QR Code (primary), discovered Brains, manual host / port / code, pairing code entry.
 import SwiftUI
 import BoothDesign
+import BoothProtocol
 
 public struct ConnectView: View {
     @Environment(AppModel.self) private var model
     @State private var host = ""
     @State private var port = "7777"
     @State private var code = ""
+    @State private var manualCode = ""
+    @State private var scanning = false
+    @FocusState private var hostFocused: Bool
 
     public init() {}
 
@@ -45,6 +49,8 @@ public struct ConnectView: View {
 
                 if isNeedsPairing { pairingCard }
 
+                scanButton
+
                 VStack(alignment: .leading, spacing: Theme.Space.xs) {
                     SectionHeader("Booth Brains on this network")
                     Card(padding: 0) {
@@ -82,9 +88,21 @@ public struct ConnectView: View {
                     Card {
                         VStack(alignment: .leading, spacing: Theme.Space.xs) {
                             field("Host or IP address", text: $host, numeric: false)
+                                .focused($hostFocused)
                             field("Port", text: $port, numeric: true)
+                            field("Pairing code (optional)", text: $manualCode, numeric: true)
+                                .onChange(of: manualCode) { _, v in
+                                    let trimmed = String(v.filter(\.isNumber).prefix(6))
+                                    if trimmed != v { manualCode = trimmed }
+                                }
                             PrimaryPillButton("Connect", fullWidth: true) {
-                                model.connectManual(host: host, port: UInt16(port) ?? 7777)
+                                let p = UInt16(port) ?? 7777
+                                let h = host.trimmingCharacters(in: .whitespaces)
+                                if manualCode.count == 6 {
+                                    model.connectPaired(PairingLink(host: h, port: p, code: manualCode))
+                                } else {
+                                    model.connectManual(host: h, port: p)
+                                }
                             }
                             .disabled(host.trimmingCharacters(in: .whitespaces).isEmpty)
                             .opacity(host.trimmingCharacters(in: .whitespaces).isEmpty ? 0.4 : 1)
@@ -96,6 +114,28 @@ public struct ConnectView: View {
             .padding(.bottom, Theme.Space.xl)
         }
         .boothCanvas()
+    }
+
+    /// Primary white pill. Opens the full-screen scanner.
+    private var scanButton: some View {
+        Button { scanning = true } label: {
+            HStack(spacing: Theme.Space.xs) {
+                Image(systemName: "qrcode.viewfinder")
+                Text("Scan QR Code")
+            }
+            .font(Theme.Font.headline)
+            .foregroundStyle(Theme.Palette.canvas)
+            .frame(maxWidth: .infinity, minHeight: 54)
+            .background(Color.white, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Scan the pairing code shown on Booth Brain")
+        #if os(iOS)
+        .fullScreenCover(isPresented: $scanning) {
+            QRScannerView { hostFocused = true }
+                .environment(model)
+        }
+        #endif
     }
 
     private var pairingCard: some View {

@@ -1,0 +1,367 @@
+// Lightkey scene catalog import for the Host's Devices tab: a .lkshow show file, quick paste ("Page: Cue Name" or one
+// cue per line), CSV or JSON. Produces a preview (entries grouped by page, rejected rows with a reason) that the
+// operator applies to the draft config; each entry becomes a preset cue sent as /live/{page}/cue/{cue}/activate.
+// Parsing never fires anything and never touches the network.
+import Foundation
+import SQLite3
+
+public struct LightkeyCatalog: Equatable, Sendable {
+    public struct Entry: Equatable, Hashable, Sendable, Identifiable {
+        public var page: String?
+        public var cue: String
+        public var id: String { (page ?? "") + "\u{1F}" + cue }
+        public init(page: String?, cue: String) { self.page = page; self.cue = cue }
+    }
+
+    public struct Rejected: Equatable, Sendable, Identifiable {
+        public var id: Int
+        public var text: String
+        public var reason: String
+    }
+
+    public var entries: [Entry] = []
+    public var rejected: [Rejected] = []
+    /// Where the catalog came from, for the preview title (file name or "Pasted text"). Never a full path.
+    public var source: String = ""
+
+    public init(source: String = "") { self.source = source }
+
+    /// Entries grouped by page in first-seen order; cues without a page come last under nil.
+    public var groups: [(page: String?, entries: [Entry])] {
+        var order: [String?] = []
+        var map: [String: [Entry]] = [:]
+        for e in entries {
+            let k = e.page ?? "\u{0}"
+            if map[k] == nil { order.append(e.page) }
+            map[k, default: []].append(e)
+        }
+        let paged = order.compactMap { $0 }.map { (page: Optional($0), entries: map[$0] ?? []) }
+        let loose = map["\u{0}"].map { [(page: String?.none, entries: $0)] } ?? []
+        return paged + loose
+    }
+
+    // MARK: Validation
+
+    /// OSC address-pattern characters: inside a page or cue name they would match other cues on the console.
+    static let oscSpecial: Set<Character> = ["*", "?", "[", "]", "{", "}", "#", ","]
+
+    /// Adds one row, or records why it was rejected. `raw` is the row as shown in the preview.
+    mutating func add(page rawPage: String?, cue rawCue: String, raw: String) {
+        let page = rawPage?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cue = rawCue.trimmingCharacters(in: .whitespacesAndNewlines)
+        func reject(_ why: String) { rejected.append(Rejected(id: rejected.count, text: String(raw.prefix(80)), reason: why)) }
+        if cue.isEmpty { return reject("no cue name") }
+        if cue.contains("/") || page?.contains("/") == true { return reject("names cannot contain \"/\"") }
+        if cue.contains(where: { Self.oscSpecial.contains($0) }) || page?.contains(where: { Self.oscSpecial.contains($0) }) == true {
+            return reject("names cannot contain * ? [ ] { } # ,")
+        }
+        if cue.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) { return reject("control characters") }
+        if cue.count > 64 || (page?.count ?? 0) > 64 { return reject("longer than 64 characters") }
+        let e = Entry(page: (page?.isEmpty ?? true) ? nil : page, cue: cue)
+        if entries.contains(e) { return reject("duplicate") }
+        entries.append(e)
+    }
+
+    /// Blackout-style cues ask for a confirm on the phone.
+    public static func looksDestructive(_ name: String) -> Bool {
+        let n = name.lowercased()
+        return ["blackout", "black out", "all off", "lights off", "kill", "panic", "dbo"].contains { n.contains($0) }
+    }
+
+    // MARK: Text: JSON, CSV or quick paste
+
+    /// Auto-detects JSON ([...] or {...}), CSV (comma or tab in the first row) or quick paste.
+    public static func parse(text: String, source: String = "Pasted text") -> LightkeyCatalog {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.hasPrefix("[") || t.hasPrefix("{") {
+            if let c = parseJSON(Data(t.utf8), source: source) { return c }
+            Log("Lightkey").debug("import json parse failed bytes=\(t.utf8.count); trying lines")
+        }
+        let first = t.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+        if first.contains(",") || first.contains("\t") { return parseCSV(t, source: source) }
+        return parseLines(t, source: source)
+    }
+
+    /// "Page: Cue Name" or "Cue Name" per line. Blank lines and lines starting with # are skipped.
+    public static func parseLines(_ text: String, source: String = "Pasted text") -> LightkeyCatalog {
+        var c = LightkeyCatalog(source: source)
+        for line in text.split(whereSeparator: \.isNewline).map(String.init) {
+            let l = line.trimmingCharacters(in: .whitespaces)
+            if l.isEmpty || l.hasPrefix("#") { continue }
+            if let i = l.firstIndex(of: ":") {
+                c.add(page: String(l[..<i]), cue: String(l[l.index(after: i)...]), raw: l)
+            } else {
+                c.add(page: nil, cue: l, raw: l)
+            }
+        }
+        return c
+    }
+
+    /// Columns "page,cue" or a single "cue" column. A first row naming the columns (page / cue / name / scene) is a header.
+    public static func parseCSV(_ text: String, source: String = "CSV") -> LightkeyCatalog {
+        var c = LightkeyCatalog(source: source)
+        let rows = text.split(whereSeparator: \.isNewline).map(String.init).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        guard let head = rows.first else { return c }
+        let sep: Character = head.contains("\t") && !head.contains(",") ? "\t" : ","
+        let headCells = splitCSV(head, sep).map { $0.lowercased().trimmingCharacters(in: .whitespaces) }
+        let names = ["cue", "name", "scene", "cue name", "scene name"]
+        let isHeader = headCells.contains { names.contains($0) || $0 == "page" }
+        let pageCol = isHeader ? headCells.firstIndex(of: "page") : (headCells.count >= 2 ? 0 : nil)
+        let cueCol = isHeader ? (headCells.firstIndex { names.contains($0) } ?? (pageCol == 0 ? 1 : 0)) : (headCells.count >= 2 ? 1 : 0)
+        for row in rows.dropFirst(isHeader ? 1 : 0) {
+            let cells = splitCSV(row, sep)
+            let cue = cells.indices.contains(cueCol) ? cells[cueCol] : ""
+            let page = pageCol.flatMap { cells.indices.contains($0) ? cells[$0] : nil }
+            c.add(page: page, cue: cue, raw: row)
+        }
+        return c
+    }
+
+    /// One CSV row with "quoted, fields" and "" escapes. Multi-line quoted fields are not supported.
+    static func splitCSV(_ line: String, _ sep: Character) -> [String] {
+        var out: [String] = [], cur = "", quoted = false
+        var it = Array(line)[...]
+        while let ch = it.popFirst() {
+            if quoted {
+                if ch == "\"" {
+                    if it.first == "\"" { cur.append("\""); it = it.dropFirst() } else { quoted = false }
+                } else { cur.append(ch) }
+            } else if ch == "\"" { quoted = true }
+            else if ch == sep { out.append(cur); cur = "" }
+            else { cur.append(ch) }
+        }
+        out.append(cur)
+        return out
+    }
+
+    /// [{"page": "...", "cue"|"name": "..."}], ["Cue", ...], {"Page": ["Cue", ...]} or {"pages": [{"name", "cues"}]}.
+    public static func parseJSON(_ data: Data, source: String = "JSON") -> LightkeyCatalog? {
+        let obj: Any
+        do { obj = try JSONSerialization.jsonObject(with: data) } catch {
+            Log("Lightkey").debug("json import failed error=\(errorCode(error))")
+            return nil
+        }
+        var c = LightkeyCatalog(source: source)
+        func addAny(_ v: Any, page: String?) {
+            if let s = v as? String { c.add(page: page, cue: s, raw: page.map { "\($0): \(s)" } ?? s); return }
+            if let d = v as? [String: Any] {
+                let name = (d["cue"] ?? d["name"] ?? d["title"] ?? d["scene"]) as? String
+                let p = (d["page"] as? String) ?? page
+                if let name { c.add(page: p, cue: name, raw: p.map { "\($0): \(name)" } ?? name) }
+                else { c.rejected.append(Rejected(id: c.rejected.count, text: "{…}", reason: "no cue name")) }
+            }
+        }
+        if let arr = obj as? [Any] {
+            for v in arr { addAny(v, page: nil) }
+        } else if let d = obj as? [String: Any] {
+            if let pages = d["pages"] as? [[String: Any]] {
+                for p in pages {
+                    let name = (p["name"] ?? p["title"]) as? String
+                    for v in (p["cues"] ?? p["scenes"] ?? []) as? [Any] ?? [] { addAny(v, page: name) }
+                }
+            } else {
+                for k in d.keys.sorted() { for v in d[k] as? [Any] ?? [] { addAny(v, page: k) } }
+            }
+        }
+        return c
+    }
+
+    // MARK: .lkshow show file
+
+    public enum ShowError: Error, Equatable {
+        case unreadable
+        case compressed
+        case noCues
+    }
+
+    /// UNVERIFIED against real Lightkey show files: the .lkshow layout is not documented. This reads, in order,
+    /// a package's plist / JSON documents, a plist or JSON file, or a Core Data style SQLite store, and takes
+    /// anything shaped like pages with named cues. When nothing matches it fails with noCues; the operator
+    /// then uses Paste or CSV / JSON.
+    public static func parseShow(at url: URL) -> Result<LightkeyCatalog, ShowError> {
+        let log = Log("Lightkey")
+        let source = url.lastPathComponent
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else { return .failure(.unreadable) }
+        var c = LightkeyCatalog(source: source)
+        if isDir.boolValue {
+            let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey]
+            let files = FileManager.default.enumerator(at: url, includingPropertiesForKeys: keys)?.compactMap { $0 as? URL } ?? []
+            for f in files.prefix(200) {
+                let size: Int
+                do { size = try f.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0 } catch {
+                    log.debug("lkshow skip file=\(f.pathExtension) error=\(errorCode(error))")
+                    continue
+                }
+                guard size > 0, size < 64 * 1024 * 1024 else { continue }
+                readFile(f, into: &c)
+            }
+        } else {
+            let head: Data
+            do {
+                let h = try FileHandle(forReadingFrom: url)
+                head = try h.read(upToCount: 4) ?? Data()
+                do { try h.close() } catch { log.debug("lkshow close failed error=\(errorCode(error))") }
+            } catch {
+                log.info("lkshow import refused reason=unreadable error=\(errorCode(error))")
+                return .failure(.unreadable)
+            }
+            if head.starts(with: [0x50, 0x4B]) {
+                log.info("lkshow import refused reason=compressed")
+                return .failure(.compressed)
+            }
+            readFile(url, into: &c)
+        }
+        log.info("lkshow import entries=\(c.entries.count) rejected=\(c.rejected.count)")
+        return c.entries.isEmpty ? .failure(.noCues) : .success(c)
+    }
+
+    private static func readFile(_ url: URL, into c: inout LightkeyCatalog) {
+        guard let data = FileManager.default.contents(atPath: url.path) else {
+            Log("Lightkey").debug("lkshow read failed file=\(url.lastPathComponent)")
+            return
+        }
+        if data.starts(with: Array("SQLite format 3".utf8)) { readSQLite(url, into: &c); return }
+        let tree: Any
+        if data.first == UInt8(ascii: "{") || data.first == UInt8(ascii: "["), let j = jsonTree(data) { tree = j }
+        else {
+            do { tree = try PropertyListSerialization.propertyList(from: data, format: nil) } catch {
+                Log("Lightkey").debug("lkshow skip file=\(url.pathExtension) reason=not_plist_or_json error=\(errorCode(error))")
+                return
+            }
+        }
+        walk(keyedArchive(tree) ?? tree, into: &c, depth: 0)
+    }
+
+    private static func jsonTree(_ data: Data) -> Any? {
+        do { return try JSONSerialization.jsonObject(with: data) } catch {
+            Log("Lightkey").debug("lkshow json parse failed error=\(errorCode(error))")
+            return nil
+        }
+    }
+
+    /// Looks for {name|title, cues|scenes|presets: [...]} pages anywhere in the tree.
+    private static func walk(_ node: Any, into c: inout LightkeyCatalog, depth: Int) {
+        guard depth < 24 else { return }
+        if let d = node as? [String: Any] {
+            let lower = Dictionary(d.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: { a, _ in a })
+            let pageName = (lower["name"] ?? lower["title"]) as? String
+            let list = (lower["cues"] ?? lower["scenes"] ?? lower["presets"]) as? [Any]
+            if let list {
+                for v in list {
+                    if let s = v as? String { c.add(page: pageName, cue: s, raw: s) }
+                    else if let cd = v as? [String: Any] {
+                        let l = Dictionary(cd.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: { a, _ in a })
+                        if let n = (l["name"] ?? l["title"]) as? String { c.add(page: pageName, cue: n, raw: n) }
+                    }
+                }
+                return
+            }
+            for v in d.values { walk(v, into: &c, depth: depth + 1) }
+        } else if let a = node as? [Any] {
+            for v in a { walk(v, into: &c, depth: depth + 1) }
+        }
+    }
+
+    /// Flattens an NSKeyedArchiver plist ($objects + UID references) into plain dictionaries / arrays / strings.
+    private static func keyedArchive(_ tree: Any) -> Any? {
+        guard let root = tree as? [String: Any], root["$archiver"] != nil, let objects = root["$objects"] as? [Any],
+              let top = root["$top"] as? [String: Any] else { return nil }
+        func uid(_ v: Any) -> Int? {
+            // CFKeyedArchiverUID prints as <CFKeyedArchiverUID ...>{value = N}; read N without private API.
+            let s = String(describing: v)
+            guard s.contains("CFKeyedArchiverUID"), let r = s.range(of: "value = ") else { return nil }
+            return Int(s[r.upperBound...].prefix { $0.isNumber })
+        }
+        func resolve(_ v: Any, _ depth: Int) -> Any {
+            guard depth < 32 else { return NSNull() }
+            if let i = uid(v), objects.indices.contains(i) { return resolve(objects[i], depth + 1) }
+            if let d = v as? [String: Any] {
+                if let keys = d["NS.keys"] as? [Any], let vals = d["NS.objects"] as? [Any] {
+                    var out: [String: Any] = [:]
+                    for (k, val) in zip(keys, vals) { if let ks = resolve(k, depth + 1) as? String { out[ks] = resolve(val, depth + 1) } }
+                    return out
+                }
+                if let vals = d["NS.objects"] as? [Any] { return vals.map { resolve($0, depth + 1) } }
+                if let s = d["NS.string"] as? String { return s }
+                var out: [String: Any] = [:]
+                for (k, val) in d where k != "$class" { out[k] = resolve(val, depth + 1) }
+                return out
+            }
+            if let s = v as? String, s == "$null" { return NSNull() }
+            return v
+        }
+        return top.mapValues { resolve($0, 0) }
+    }
+
+    /// Core Data style store: a table whose name contains CUE (or SCENE) with a name column, optionally joined to a
+    /// PAGE table through a column whose name contains PAGE. Read-only.
+    private static func readSQLite(_ url: URL, into c: inout LightkeyCatalog) {
+        let log = Log("Lightkey")
+        var db: OpaquePointer?
+        let rc = sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY, nil)
+        defer { sqlite3_close(db) }
+        guard rc == SQLITE_OK, let db else { log.debug("lkshow sqlite open failed rc=\(rc)"); return }
+        func rows(_ sql: String) -> [[String?]] {
+            var stmt: OpaquePointer?
+            let prc = sqlite3_prepare_v2(db, sql, -1, &stmt, nil)
+            guard prc == SQLITE_OK else { log.debug("lkshow sqlite prepare failed rc=\(prc)"); return [] }
+            defer { sqlite3_finalize(stmt) }
+            var out: [[String?]] = []
+            while sqlite3_step(stmt) == SQLITE_ROW, out.count < 5000 {
+                out.append((0..<sqlite3_column_count(stmt)).map { i in sqlite3_column_text(stmt, i).map { String(cString: $0) } })
+            }
+            return out
+        }
+        func quoted(_ s: String) -> String { "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
+        let tables = rows("SELECT name FROM sqlite_master WHERE type='table'").compactMap { $0.first ?? nil }
+        func columns(_ t: String) -> [String] { rows("PRAGMA table_info(\(quoted(t)))").compactMap { $0.count > 1 ? $0[1] : nil } }
+        func nameColumn(_ cols: [String]) -> String? {
+            cols.first { ["zname", "name", "ztitle", "title"].contains($0.lowercased()) }
+        }
+        guard let cueTable = tables.first(where: { let u = $0.uppercased(); return (u.contains("CUE") || u.contains("SCENE")) && !u.hasPrefix("Z_") }),
+              let cueName = nameColumn(columns(cueTable)) else { log.debug("lkshow sqlite no cue table tables=\(tables.count)"); return }
+        let cueCols = columns(cueTable)
+        if let pageTable = tables.first(where: { $0.uppercased().contains("PAGE") && !$0.uppercased().hasPrefix("Z_") }),
+           let pageName = nameColumn(columns(pageTable)),
+           let link = cueCols.first(where: { $0.uppercased().contains("PAGE") }),
+           columns(pageTable).contains("Z_PK") {
+            let sql = "SELECT p.\(quoted(pageName)), c.\(quoted(cueName)) FROM \(quoted(cueTable)) c LEFT JOIN \(quoted(pageTable)) p ON c.\(quoted(link)) = p.Z_PK"
+            for r in rows(sql) { if let cue = r[1] { c.add(page: r[0], cue: cue, raw: (r[0].map { "\($0): " } ?? "") + cue) } }
+        } else {
+            for r in rows("SELECT \(quoted(cueName)) FROM \(quoted(cueTable))") { if let cue = r[0] { c.add(page: nil, cue: cue, raw: cue) } }
+        }
+    }
+
+    // MARK: To config
+
+    /// Preset cues (address empty, page + cue set) with stable ids. Pins and confirm flags of cues already in
+    /// `existing` with the same page and cue name are kept.
+    public func cueConfigs(existing: [BrainConfig.LightCueConfig], defaultPage: String) -> [BrainConfig.LightCueConfig] {
+        var used = Set(existing.map(\.id))
+        var out: [BrainConfig.LightCueConfig] = []
+        for e in entries {
+            let page = e.page ?? defaultPage
+            if let old = existing.first(where: { ($0.page ?? defaultPage) == page && ($0.cue ?? $0.name) == e.cue && $0.address.isEmpty }) {
+                out.append(old)
+                continue
+            }
+            var id = "lk-" + Self.slug(page) + "-" + Self.slug(e.cue)
+            if used.contains(id) {
+                var n = 2
+                while used.contains("\(id)-\(n)") { n += 1 }
+                id = "\(id)-\(n)"
+            }
+            used.insert(id)
+            out.append(BrainConfig.LightCueConfig(id: id, name: e.cue, address: "", page: e.page, cue: e.cue,
+                                                  confirmBeforeFire: Self.looksDestructive(e.cue) ? true : nil))
+        }
+        return out
+    }
+
+    static func slug(_ s: String) -> String {
+        let mapped = s.lowercased().unicodeScalars.map { CharacterSet.alphanumerics.contains($0) && $0.isASCII ? Character($0) : "-" }
+        let collapsed = String(mapped).split(separator: "-").joined(separator: "-")
+        return collapsed.isEmpty ? "cue" : String(collapsed.prefix(40))
+    }
+}

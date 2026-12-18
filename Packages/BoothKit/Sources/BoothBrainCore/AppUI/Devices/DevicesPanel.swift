@@ -111,7 +111,9 @@ struct DevicesEditor: View {
         HStack(spacing: Theme.Space.xs) {
             Button("Apply") {
                 var d = draft
-                d.takeBrainSettings(from: ConfigApplier.editableConfig())
+                let fresh = ConfigApplier.editableConfig()
+                d.takeBrainSettings(from: fresh)
+                d.takeRuntimeEdits(from: fresh)
                 applier.apply(d)
             }
             .buttonStyle(.borderedProminent)
@@ -185,6 +187,7 @@ struct DeviceCard: View {
             DiscoverButton(type: BonjourBrowser.lightkeyType, txtFilter: nil) {
                 draft.lighting.host = $0.host; draft.lighting.port = $0.port
             }
+            LightkeyScenesRow(draft: $draft)
         case "audio":
             DevicesAudioFields(draft: $draft)
         default:

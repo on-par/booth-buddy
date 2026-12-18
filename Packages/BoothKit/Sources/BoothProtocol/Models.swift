@@ -32,7 +32,36 @@ public struct MixerChannel: Codable, Equatable, Sendable, Identifiable {
 
 public struct MixerState: Codable, Equatable, Sendable {
     public var channels: [MixerChannel]
-    public init(channels: [MixerChannel] = []) { self.channels = channels }
+    // Added after v1 (optional)
+    /// DCAs 1-8 as read from the console (name, on, fader). nil on a Brain that predates them.
+    public var dcas: [MixerDCA]?
+    /// Ordered strip ids shown on the phone's Live tab ("ch/5", "dca/2"). nil = not customized (clients show channels).
+    public var liveStrips: [String]?
+    /// X32/M32 solo switch indices currently on (1-80, see X32Solo). nil = unknown / not read yet.
+    public var solos: [Int]?
+    public init(channels: [MixerChannel] = [], dcas: [MixerDCA]? = nil, liveStrips: [String]? = nil, solos: [Int]? = nil) {
+        self.channels = channels; self.dcas = dcas; self.liveStrips = liveStrips; self.solos = solos
+    }
+
+    /// Lenient for the fields added after v1: a bad entry is dropped instead of failing the whole state.
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        channels = try c.decode([MixerChannel].self, forKey: .channels)
+        dcas = try c.decodeIfPresent(LossyArray<MixerDCA>.self, forKey: .dcas)?.elements
+        liveStrips = try c.decodeIfPresent(LossyArray<String>.self, forKey: .liveStrips)?.elements
+        solos = try c.decodeIfPresent(LossyArray<Int>.self, forKey: .solos)?.elements
+    }
+}
+
+/// One DCA (1-8). Mute = DCA off.
+public struct MixerDCA: Codable, Equatable, Sendable, Identifiable {
+    public var id: Int
+    public var name: String
+    public var muted: Bool
+    public var fader: Double
+    public init(id: Int, name: String, muted: Bool, fader: Double) {
+        self.id = id; self.name = name; self.muted = muted; self.fader = fader
+    }
 }
 
 public struct Slide: Codable, Equatable, Sendable {
@@ -168,8 +197,17 @@ public struct LightCue: Codable, Equatable, Sendable, Identifiable {
     public var subtitle: String?
     /// "osc" or "midi".
     public var transport: String?
-    public init(id: String, name: String, subtitle: String? = nil, transport: String? = nil) {
+    // Added after v1 (optional)
+    /// Lightkey page the cue lives on. nil = no page (clients list such cues flat, A-Z).
+    public var page: String?
+    /// Starred as a favorite (shown in the phone's pinned strip). nil = false.
+    public var isPinned: Bool?
+    /// Clients ask before sending (e.g. Blackout). nil = false.
+    public var confirmBeforeFire: Bool?
+    public init(id: String, name: String, subtitle: String? = nil, transport: String? = nil, page: String? = nil,
+                isPinned: Bool? = nil, confirmBeforeFire: Bool? = nil) {
         self.id = id; self.name = name; self.subtitle = subtitle; self.transport = transport
+        self.page = page; self.isPinned = isPinned; self.confirmBeforeFire = confirmBeforeFire
     }
 }
 

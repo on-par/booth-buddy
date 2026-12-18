@@ -1,5 +1,6 @@
-// Lane K. .playAndRecord + [.allowBluetoothA2DP] only (no HFP, no defaultToSpeaker) so AirPods stay on
-// stereo A2DP while the built-in mic is used for talkback.
+// .playAndRecord + [.allowBluetoothA2DP] only (no HFP, no defaultToSpeaker) so Bluetooth headphones / IEMs stay
+// on stereo A2DP while the built-in mic is used for talkback. Wired 3.5 mm, USB-C and Lightning headphones / IEMs
+// count as a listening route too. The iPhone speaker is used only after the operator confirms it.
 import Foundation
 import BoothSupport
 #if os(iOS)
@@ -54,6 +55,16 @@ public final class AudioSessionController {
         refreshRoute()
     }
 
+    /// Routes output to the built-in speaker (true) or back to the default route (false).
+    public func setSpeakerOverride(_ on: Bool) {
+        do {
+            try AVAudioSession.sharedInstance().overrideOutputAudioPort(on ? .speaker : .none)
+        } catch {
+            log.warn("speaker override failed on=\(on) error=\(errorCode(error))")
+        }
+        refreshRoute()
+    }
+
     public func requestMicPermission(_ done: @escaping (Bool) -> Void) {
         AVAudioApplication.requestRecordPermission { granted in
             DispatchQueue.main.async { done(granted) }
@@ -75,13 +86,15 @@ public final class AudioSessionController {
         #if targetEnvironment(simulator)
         outputRouteOK = true
         #else
-        let okTypes: [AVAudioSession.Port] = [.headphones, .bluetoothA2DP, .bluetoothLE, .bluetoothHFP, .usbAudio]
+        let okTypes: [AVAudioSession.Port] = [.headphones, .bluetoothA2DP, .bluetoothLE, .bluetoothHFP, .usbAudio,
+                                              .lineOut, .HDMI, .airPlay, .carAudio]
         outputRouteOK = outputs.contains { okTypes.contains($0.portType) }
         #endif
     }
     #else
     public init() {}
     public func activate() throws {}
+    public func setSpeakerOverride(_ on: Bool) {}
     public func requestMicPermission(_ done: @escaping (Bool) -> Void) { DispatchQueue.main.async { done(false) } }
     public var micPermissionGranted: Bool? { nil }
     #endif
