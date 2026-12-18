@@ -123,6 +123,10 @@ public final class AppModel {
     /// True once a welcome has been received for the current Brain (keeps the UI up while reconnecting).
     var hasSession = false
 
+    /// A boothbuddy://pair link opened from outside the app (Camera, Safari, Messages), waiting for the operator to
+    /// confirm. A link never switches Brains on its own.
+    public var pendingPairLink: PairingLink?
+
     @ObservationIgnored private var started = false
     @ObservationIgnored private var conn: BrainConnection?
     @ObservationIgnored private var browser: BrainBrowser?
@@ -334,15 +338,28 @@ public final class AppModel {
         conn?.connect(endpoint: endpoint)
     }
 
-    /// boothbuddy://pair links (system Camera, the in-app scanner, or a tapped link).
+    /// boothbuddy://pair links opened from outside the app (system Camera, a tapped link). Only LAN hosts parse
+    /// (PairingLink.isLANHost); the operator then confirms before the phone connects or switches Brains.
     @discardableResult
     public func handleOpenURL(_ url: URL) -> Bool {
         guard let link = PairingLink(url: url) else {
-            log.info("open url ignored scheme=\(url.scheme ?? "none")")
+            log.info("open url ignored scheme=\(url.scheme ?? "none") reason=not_a_lan_pairing_link")
             return false
         }
-        connectPaired(link)
+        log.info("pairing link waiting for confirm port=\(link.port)")
+        pendingPairLink = link
         return true
+    }
+
+    public func confirmPairLink() {
+        guard let link = pendingPairLink else { return }
+        pendingPairLink = nil
+        connectPaired(link)
+    }
+
+    public func cancelPairLink() {
+        if pendingPairLink != nil { log.info("pairing link cancelled") }
+        pendingPairLink = nil
     }
 
     /// Connects to the host:port from a QR code and sends its code in hello first.
@@ -610,6 +627,14 @@ public final class AppModel {
     private func handleListenState(_ s: ListenState) {
         listen = s
         if s.active {
+            // Headphones may have gone between the tap and the Brain's answer: never start on the speaker
+            // unless the operator confirmed it.
+            if !outputRouteOK && !listeningOnSpeaker {
+                log.info("listen start stopped reason=no_headphones")
+                stopListening()
+                showNotice("Headphones / IEMs disconnected. Listen In stopped.")
+                return
+            }
             if listenFormat != s {
                 listenFormat = s
                 player?.start(format: s)

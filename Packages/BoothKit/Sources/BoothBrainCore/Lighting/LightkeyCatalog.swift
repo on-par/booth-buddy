@@ -21,6 +21,17 @@ public struct LightkeyCatalog: Equatable, Sendable {
 
     public var entries: [Entry] = []
     public var rejected: [Rejected] = []
+    /// Rejected rows past maxRejected are counted here, not listed.
+    public var moreRejected = 0
+    private var seen: Set<Entry> = []
+
+    /// At most this many scenes per import; later rows are rejected. Keeps config.json and every phone's
+    /// lighting state small.
+    public static let maxEntries = 1000
+    static let maxRejected = 500
+    /// Largest scene list (CSV / JSON / text) and largest single show-file member read, in bytes.
+    public static let maxListBytes = 4 * 1024 * 1024
+    static let maxShowFileBytes = 64 * 1024 * 1024
     /// Where the catalog came from, for the preview title (file name or "Pasted text"). Never a full path.
     public var source: String = ""
 
@@ -49,17 +60,29 @@ public struct LightkeyCatalog: Equatable, Sendable {
     mutating func add(page rawPage: String?, cue rawCue: String, raw: String) {
         let page = rawPage?.trimmingCharacters(in: .whitespacesAndNewlines)
         let cue = rawCue.trimmingCharacters(in: .whitespacesAndNewlines)
-        func reject(_ why: String) { rejected.append(Rejected(id: rejected.count, text: String(raw.prefix(80)), reason: why)) }
+        func reject(_ why: String) { addRejected(String(raw.prefix(80)), why) }
         if cue.isEmpty { return reject("no cue name") }
         if cue.contains("/") || page?.contains("/") == true { return reject("names cannot contain \"/\"") }
         if cue.contains(where: { Self.oscSpecial.contains($0) }) || page?.contains(where: { Self.oscSpecial.contains($0) }) == true {
             return reject("names cannot contain * ? [ ] { } # ,")
         }
-        if cue.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) { return reject("control characters") }
+        // Control, line / paragraph separator characters (NUL would cut the OSC address short).
+        if Self.hasControl(cue) || page.map(Self.hasControl) == true { return reject("control characters") }
         if cue.count > 64 || (page?.count ?? 0) > 64 { return reject("longer than 64 characters") }
         let e = Entry(page: (page?.isEmpty ?? true) ? nil : page, cue: cue)
-        if entries.contains(e) { return reject("duplicate") }
+        if seen.contains(e) { return reject("duplicate") }
+        if entries.count >= Self.maxEntries { return reject("over the \(Self.maxEntries)-scene limit") }
+        seen.insert(e)
         entries.append(e)
+    }
+
+    mutating func addRejected(_ text: String, _ why: String) {
+        if rejected.count < Self.maxRejected { rejected.append(Rejected(id: rejected.count, text: text, reason: why)) }
+        else { moreRejected += 1 }
+    }
+
+    static func hasControl(_ s: String) -> Bool {
+        s.unicodeScalars.contains { [.control, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory) }
     }
 
     /// Blackout-style cues ask for a confirm on the phone.
@@ -148,7 +171,7 @@ public struct LightkeyCatalog: Equatable, Sendable {
                 let name = (d["cue"] ?? d["name"] ?? d["title"] ?? d["scene"]) as? String
                 let p = (d["page"] as? String) ?? page
                 if let name { c.add(page: p, cue: name, raw: p.map { "\($0): \(name)" } ?? name) }
-                else { c.rejected.append(Rejected(id: c.rejected.count, text: "{…}", reason: "no cue name")) }
+                else { c.addRejected("{…}", "no cue name") }
             }
         }
         if let arr = obj as? [Any] {
@@ -182,18 +205,29 @@ public struct LightkeyCatalog: Equatable, Sendable {
         let log = Log("Lightkey")
         let source = url.lastPathComponent
         var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else { return .failure(.unreadable) }
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else {
+            log.info("lkshow import refused reason=missing")
+            return .failure(.unreadable)
+        }
         var c = LightkeyCatalog(source: source)
         if isDir.boolValue {
             let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey]
-            let files = FileManager.default.enumerator(at: url, includingPropertiesForKeys: keys)?.compactMap { $0 as? URL } ?? []
+            guard let walker = FileManager.default.enumerator(at: url, includingPropertiesForKeys: keys) else {
+                log.info("lkshow import refused reason=unreadable_package")
+                return .failure(.unreadable)
+            }
+            let files = walker.compactMap { $0 as? URL }
             for f in files.prefix(200) {
-                let size: Int
-                do { size = try f.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0 } catch {
+                let values: URLResourceValues
+                do { values = try f.resourceValues(forKeys: Set(keys)) } catch {
                     log.debug("lkshow skip file=\(f.pathExtension) error=\(errorCode(error))")
                     continue
                 }
-                guard size > 0, size < 64 * 1024 * 1024 else { continue }
+                // Regular files only: a symlink inside the package never pulls in a file from elsewhere.
+                guard values.isRegularFile == true, let size = values.fileSize, size > 0, size <= maxShowFileBytes else {
+                    log.debug("lkshow skip file=\(f.pathExtension) reason=not_regular_or_size")
+                    continue
+                }
                 readFile(f, into: &c)
             }
         } else {
@@ -210,9 +244,18 @@ public struct LightkeyCatalog: Equatable, Sendable {
                 log.info("lkshow import refused reason=compressed")
                 return .failure(.compressed)
             }
+            let size: Int
+            do { size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0 } catch {
+                log.info("lkshow import refused reason=unreadable error=\(errorCode(error))")
+                return .failure(.unreadable)
+            }
+            guard size <= maxShowFileBytes else {
+                log.info("lkshow import refused reason=too_large bytes=\(size)")
+                return .failure(.unreadable)
+            }
             readFile(url, into: &c)
         }
-        log.info("lkshow import entries=\(c.entries.count) rejected=\(c.rejected.count)")
+        log.info("lkshow import entries=\(c.entries.count) rejected=\(c.rejected.count + c.moreRejected)")
         return c.entries.isEmpty ? .failure(.noCues) : .success(c)
     }
 

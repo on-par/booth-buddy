@@ -138,8 +138,15 @@ public final class OSCLightingService: LightingService, DebugRouteProvider, @unc
         guard cfg.preset == "lightkey" else { throw ServiceError("Cue \(cue.name) has no OSC address") }
         let page = cue.page ?? cfg.page, name = cue.cue ?? cue.name
         // UNVERIFIED on hardware: Lightkey's /live/{page}/cue/{cue}/activate format, and how it matches page and cue
-        // names containing spaces or punctuation. Names are sent verbatim; a "/" would split the path, so it is refused.
-        guard !page.isEmpty, !name.isEmpty, !page.contains("/"), !name.contains("/") else {
+        // names containing spaces or punctuation. Names are sent verbatim; a "/" would split the path, an OSC pattern
+        // character (* ? [ ] { } # ,) would match other cues and a control character (NUL) would cut it short, so
+        // all of them are refused here too (the importer already rejects them; config.json can be hand-edited).
+        func usable(_ s: String) -> Bool {
+            !s.isEmpty && !s.contains("/") && !s.contains(where: { LightkeyCatalog.oscSpecial.contains($0) })
+                && !LightkeyCatalog.hasControl(s)
+        }
+        guard usable(page), usable(name) else {
+            Log("Lighting").warn("cue refused id=\(cue.id) reason=bad_osc_name")
             throw ServiceError("Cue \(cue.name): page or cue name cannot be used in an OSC address")
         }
         return "/live/\(page)/cue/\(name)/activate"

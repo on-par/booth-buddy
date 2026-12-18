@@ -195,8 +195,11 @@ private func firstLANAddress() -> String? {
               let sa = p.pointee.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET) else { continue }
         var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
         let rc = getnameinfo(sa, socklen_t(sa.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST)
-        if rc == 0 { return String(cString: host) }
-        Log("StatusBar").debug("getnameinfo failed rc=\(rc)")
+        guard rc == 0 else { Log("StatusBar").debug("getnameinfo failed rc=\(rc)"); continue }
+        let ip = String(cString: host)
+        // Only an address the phone will accept (private / link-local); a VPN or public address is skipped.
+        if PairingLink.isLANHost(ip) { return ip }
+        Log("StatusBar").debug("pairing address skipped reason=not_lan")
     }
     return nil
 }

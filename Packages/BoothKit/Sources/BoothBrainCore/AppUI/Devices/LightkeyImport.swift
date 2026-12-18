@@ -78,6 +78,18 @@ struct LightkeyScenesRow: View {
         panel.allowedContentTypes = [.commaSeparatedText, .tabSeparatedText, .json, .plainText]
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard size <= LightkeyCatalog.maxListBytes else {
+                Log("Devices").warn("scene list refused reason=too_large bytes=\(size)")
+                importError = "That file is too large for a scene list (4 MB at most)."
+                return
+            }
+        } catch {
+            Log("Devices").warn("scene list size failed file=\(url.pathExtension) error=\(errorCode(error))")
+            importError = "Couldn't read that file."
+            return
+        }
         guard let data = FileManager.default.contents(atPath: url.path), let text = String(data: data, encoding: .utf8) else {
             Log("Devices").warn("scene list read failed file=\(url.pathExtension)")
             importError = "Couldn't read that file as text."
@@ -137,7 +149,7 @@ private struct LightkeyPreviewSheet: View {
         VStack(alignment: .leading, spacing: Theme.Space.s) {
             Text("Preview: \(catalog.source)").font(Theme.Font.headline).lineLimit(1)
             Text("\(catalog.entries.count) scenes on \(catalog.groups.count) \(catalog.groups.count == 1 ? "page" : "pages")"
-                 + (catalog.rejected.isEmpty ? "" : " · \(catalog.rejected.count) rejected"))
+                 + (catalog.rejected.isEmpty ? "" : " · \(catalog.rejected.count + catalog.moreRejected) rejected"))
                 .font(Theme.Font.footnote).foregroundStyle(Theme.Palette.text2)
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.Space.xs) {

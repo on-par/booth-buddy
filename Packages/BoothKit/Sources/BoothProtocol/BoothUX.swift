@@ -157,17 +157,75 @@ public struct PairingLink: Equatable, Sendable {
         return c.url
     }
 
-    /// Strict parse: scheme boothbuddy, host "pair", a host without spaces or slashes, port 1-65535, a 6-digit code.
+    /// Strict parse: scheme boothbuddy, host "pair", a LAN host (see isLANHost), port 1-65535, a 6-digit code.
+    /// A link from a web page or a stranger's QR code can never point the phone at an internet host.
     public init?(url: URL) {
         guard url.scheme?.lowercased() == Self.scheme, url.host?.lowercased() == "pair",
               let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return nil }
         func value(_ k: String) -> String? { items.first { $0.name == k }?.value }
-        guard let h = value("host")?.trimmingCharacters(in: .whitespaces), !h.isEmpty, h.count <= 253,
-              !h.contains(where: { $0 == " " || $0 == "/" || $0 == "?" || $0 == "#" || $0 == "@" }),
+        guard let h = value("host")?.trimmingCharacters(in: .whitespaces), Self.isLANHost(h),
               let p = value("port").flatMap({ UInt16($0) }), p > 0,
-              let code = value("code"), code.count == 6, code.allSatisfy(\.isASCII), code.allSatisfy(\.isNumber) else { return nil }
+              let code = value("code"), code.count == 6, code.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
         host = h; port = p; self.code = code
-        name = value("name").map { String($0.prefix(64)) }
+        name = value("name").map { n in
+            // Display only. Control and format characters (newlines, bidi overrides) are dropped so a name cannot
+            // disguise the host shown next to it.
+            String(String.UnicodeScalarView(n.unicodeScalars.filter {
+                $0.properties.generalCategory != .control && $0.properties.generalCategory != .format
+            }).prefix(64))
+        }
+    }
+
+    /// True for a private / link-local / loopback IP literal or an mDNS ".local" name: IPv4 10/8, 172.16/12,
+    /// 192.168/16, 169.254/16, 127/8; IPv6 ::1, fe80::/10, fc00::/7 (optional %zone, optional brackets).
+    /// Everything else (public IPs, DNS names, user@host, ports, paths, control characters) is refused.
+    public static func isLANHost(_ raw: String) -> Bool {
+        guard !raw.isEmpty, raw.count <= 253, raw.unicodeScalars.allSatisfy({ $0.isASCII && $0.value > 0x20 && $0.value < 0x7F })
+        else { return false }
+        if let v4 = ipv4Octets(raw) {
+            switch (v4[0], v4[1]) {
+            case (10, _), (127, _), (192, 168), (169, 254): return true
+            case (172, let b): return (16...31).contains(b)
+            default: return false
+            }
+        }
+        var h = raw
+        if h.hasPrefix("["), h.hasSuffix("]") { h = String(h.dropFirst().dropLast()) }
+        if h.contains(":") {
+            if let pct = h.firstIndex(of: "%") { h = String(h[..<pct]) }
+            guard let v6 = ipv6Bytes(h) else { return false }
+            if v6 == [UInt8](repeating: 0, count: 15) + [1] { return true }       // ::1
+            if v6[0] == 0xFE && (v6[1] & 0xC0) == 0x80 { return true }           // fe80::/10
+            return (v6[0] & 0xFE) == 0xFC                                         // fc00::/7
+        }
+        let lower = h.lowercased()
+        guard lower.hasSuffix(".local") else { return false }
+        let labels = lower.dropLast(".local".count).split(separator: ".", omittingEmptySubsequences: false)
+        return !labels.isEmpty && labels.allSatisfy { l in
+            (1...63).contains(l.count) && l.first != "-" && l.last != "-"
+                && l.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) || $0 == "-" }
+        }
+    }
+
+    /// Four dotted decimal octets, each 0-255, no sign and no leading zero (some resolvers read "010" as octal 8,
+    /// which would turn a private-looking address into a public one). nil otherwise.
+    private static func ipv4Octets(_ s: String) -> [Int]? {
+        let parts = s.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return nil }
+        var out: [Int] = []
+        for p in parts {
+            guard (1...3).contains(p.count), p.allSatisfy({ $0.isASCII && $0.isNumber }), p.count == 1 || p.first != "0",
+                  let n = Int(p), n <= 255 else { return nil }
+            out.append(n)
+        }
+        return out
+    }
+
+    /// The 16 bytes of an IPv6 literal (no zone), or nil.
+    private static func ipv6Bytes(_ s: String) -> [UInt8]? {
+        var addr = in6_addr()
+        guard inet_pton(AF_INET6, s, &addr) == 1 else { return nil }
+        return withUnsafeBytes(of: &addr) { Array($0) }
     }
 
     public init?(string: String) {

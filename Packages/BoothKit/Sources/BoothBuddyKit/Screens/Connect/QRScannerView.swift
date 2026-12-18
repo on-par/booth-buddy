@@ -132,6 +132,7 @@ struct QRScannerView: View {
                 model.connectPaired(link)
             }
         } else {
+            Log("QRScanner").debug("code ignored reason=not_a_lan_pairing_link length=\(text.count)")
             showToast("Not a Booth Buddy code")
         }
     }

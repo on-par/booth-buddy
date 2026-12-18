@@ -1,6 +1,7 @@
 // .playAndRecord + [.allowBluetoothA2DP] only (no HFP, no defaultToSpeaker) so Bluetooth headphones / IEMs stay
 // on stereo A2DP while the built-in mic is used for talkback. Wired 3.5 mm, USB-C and Lightning headphones / IEMs
-// count as a listening route too. The iPhone speaker is used only after the operator confirms it.
+// count as a listening route too. Loudspeaker-type routes (line out, HDMI, AirPlay, car audio) do not: like the
+// iPhone speaker they are used only after the operator confirms.
 import Foundation
 import BoothSupport
 #if os(iOS)
@@ -86,8 +87,7 @@ public final class AudioSessionController {
         #if targetEnvironment(simulator)
         outputRouteOK = true
         #else
-        let okTypes: [AVAudioSession.Port] = [.headphones, .bluetoothA2DP, .bluetoothLE, .bluetoothHFP, .usbAudio,
-                                              .lineOut, .HDMI, .airPlay, .carAudio]
+        let okTypes: [AVAudioSession.Port] = [.headphones, .bluetoothA2DP, .bluetoothLE, .bluetoothHFP, .usbAudio]
         outputRouteOK = outputs.contains { okTypes.contains($0.portType) }
         #endif
     }

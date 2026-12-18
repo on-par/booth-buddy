@@ -39,12 +39,23 @@ public struct BoothBuddyRoot: View {
         .tint(Theme.Palette.accent)
         .task { model.start() }
         .onOpenURL { model.handleOpenURL($0) }
+        .alert("Connect to \(model.pendingPairLink?.name ?? "Booth Brain")?", isPresented: pairLinkShown,
+               presenting: model.pendingPairLink) { _ in
+            Button("Connect") { model.confirmPairLink() }
+            Button("Cancel", role: .cancel) { model.cancelPairLink() }
+        } message: { link in
+            Text("\(link.host):\(String(link.port))" + (model.isConnected ? "\nThis leaves \(model.brainName)." : ""))
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { model.sceneBecameInactive() }
         }
         .onChange(of: model.isConnected, initial: true) { _, connected in
             if connected { applyScreenshotRoute() }
         }
+    }
+
+    private var pairLinkShown: Binding<Bool> {
+        Binding(get: { model.pendingPairLink != nil }, set: { if !$0 { model.cancelPairLink() } })
     }
 
     private var confirmShown: Binding<Bool> {

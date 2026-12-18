@@ -77,7 +77,9 @@ public final class CommandRouter: @unchecked Sendable {
     private var pendingTouch: [String: (SetStrip, String?)] = [:]
 
     public init(hub: Hub, services: BrainServices, policy: CommandPolicy,
-                persist: @escaping (@escaping @Sendable (inout BrainConfig) -> Void) -> Void = { _ in }) {
+                persist: @escaping (@escaping @Sendable (inout BrainConfig) -> Void) -> Void = { _ in
+                    Log("Router").debug("runtime edit not saved reason=no_persist")
+                }) {
         self.hub = hub; self.services = services; self.policy = policy; self.persist = persist
     }
 
@@ -213,7 +215,7 @@ public final class CommandRouter: @unchecked Sendable {
             spec.op = { try await s.mixer.clearSolo() }
         case .mixerRefreshNames:
             // Read-only, on its own lane so a slow console never delays mutes behind it.
-            spec.device = "mixer.read"; spec.dedupeKey = "mixer.refreshNames"
+            spec.group = "mixer.names"; spec.device = "mixer.read"; spec.dedupeKey = "mixer.refreshNames"
             spec.op = { _ = try await s.mixer.refreshNames() }
         case .mixerRename(let c):
             if policy.isTalkbackStrip(.ch, c.channel) { refuseLocked(id, peer, m); return nil }
@@ -233,11 +235,11 @@ public final class CommandRouter: @unchecked Sendable {
         case .mixerSetLiveStrips(let c):
             spec.group = "mixer.layout"; spec.device = "config"
             let persist = self.persist
-            let prefix = "/" + (policy.talkbackStrip.map { "\($0.0.rawValue)/\($0.1)" } ?? "")
+            let talkback = policy.talkbackStrip
             spec.op = {
                 let ids: [String]? = c.strips.isEmpty ? nil : c.strips
                 try s.mixer.setLiveStrips(ids)
-                let stored = X32MixerService.liveStripsForConfig(ids, talkbackPrefix: prefix)
+                let stored = X32MixerService.liveStripsForConfig(ids, talkback: talkback)
                 persist { $0.mixer.liveStrips = stored }
             }
 

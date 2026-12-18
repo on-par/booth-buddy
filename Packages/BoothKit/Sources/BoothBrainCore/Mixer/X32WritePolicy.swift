@@ -35,7 +35,10 @@ public struct X32WritePolicy: Sendable {
     public init(talkbackStrip: String, allowMain: Bool) {
         let parts = talkbackStrip.lowercased().split(separator: "/").map(String.init)
         var tb: (StripKind, Int)?
-        if parts.count == 2, let k = StripKind(rawValue: parts[0]), k == .ch || k == .auxin, let n = Int(parts[1]) { tb = (k, n) }
+        // An index outside the console's range (e.g. "ch/33", "auxin/0") counts as unparseable: fail closed.
+        if parts.count == 2, let k = StripKind(rawValue: parts[0]), k == .ch || k == .auxin, let n = Int(parts[1]),
+           Self.ranges[k]?.contains(n) == true { tb = (k, n) }
+        if tb == nil { Log("X32Policy").warn("talkback strip unparseable; every ch and auxin write is refused") }
         talkback = tb
         talkbackPrefixValid = tb != nil
         self.allowMain = allowMain

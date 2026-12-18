@@ -221,10 +221,24 @@ public final class X32MixerService: MixerService, DebugRouteProvider, @unchecked
         }
         guard c.muted != nil || c.fader != nil else { throw ServiceError("Nothing to change") }
         if c.fader != nil && c.kind == .mutegroup { throw ServiceError("Mute groups have no fader") }
+        if groupHoldsTalkback(c.kind, c.index) {
+            log.warn("write refused reason=talkback_group kind=\(c.kind.rawValue) index=\(c.index)")
+            throw ServiceError("\(Self.defaultName(k)) contains the talkback strip. Remove the assignment on the console",
+                               code: .lockedTalkback)
+        }
         if let f = c.fader {
             if c.touch == true { try touch(k, f) } else { try await writeFader(k, f) }
         }
         if let m = c.muted { try await writeMute(k, m) }
+    }
+
+    /// True when the boot group check read the talkback strip as a member of this DCA or mute group: a write there
+    /// would move the talkback strip. Unknown (not read yet) is false; the boot check warns about it separately.
+    private func groupHoldsTalkback(_ kind: StripKind, _ index: Int) -> Bool {
+        guard kind == .dca || kind == .mutegroup, groupAddresses.count == 2, (1...8).contains(index) else { return false }
+        let addr = groupAddresses[kind == .dca ? 0 : 1]
+        guard let mask = q.sync(execute: { groupValues[addr] }) else { return false }
+        return mask & (1 << (index - 1)) != 0
     }
 
     // MARK: Solo
@@ -257,10 +271,20 @@ public final class X32MixerService: MixerService, DebugRouteProvider, @unchecked
             q.async { [self] in apply(OSCMessage(a, [v])) }
             if d >= 0.5 { still.append(i) }
         }
-        for i in still {
+        // The talkback strip's switch is never written (checkSolo refuses it); every other switch is tried even when
+        // one fails, so a single refusal never leaves later buses / DCAs soloed.
+        var failed: [Int] = []
+        for i in still where i != policy.talkbackSolo {
             log.debug("clear solo fallback index=\(i)")
-            try await setSolo(index: i, on: false)
+            do { try await setSolo(index: i, on: false) } catch {
+                log.warn("clear solo fallback failed index=\(i) error=\(errorCode(error))")
+                failed.append(i)
+            }
         }
+        if let tb = policy.talkbackSolo, still.contains(tb) {
+            log.info("clear solo left talkback switch index=\(tb)")
+        }
+        if !failed.isEmpty { throw ServiceError("Console did not clear \(failed.count) solo switch(es)") }
     }
 
     private func checkSoloWritable(_ address: String) throws {
@@ -366,8 +390,14 @@ public final class X32MixerService: MixerService, DebugRouteProvider, @unchecked
         var seen = Set<String>()
         var out: [String] = []
         for raw in ids {
-            guard let r = StripRef(raw) else { continue }
-            if let t = talkback, t.kind == r.stripKind, t.index == r.index { continue }
+            guard let r = StripRef(raw) else {
+                Log("X32Mixer").debug("live strip dropped reason=malformed length=\(raw.count)")
+                continue
+            }
+            if let t = talkback, t.kind == r.stripKind, t.index == r.index {
+                Log("X32Mixer").debug("live strip dropped reason=talkback id=\(r.id)")
+                continue
+            }
             if seen.insert(r.id).inserted { out.append(r.id) }
             if out.count >= StripRef.maxCount { break }
         }
@@ -375,9 +405,8 @@ public final class X32MixerService: MixerService, DebugRouteProvider, @unchecked
     }
 
     /// Ids exactly as the service keeps them (for persistence).
-    public static func liveStripsForConfig(_ ids: [String]?, talkbackPrefix: String) -> [String]? {
-        let tb = X32WritePolicy(talkbackStrip: talkbackPrefix, allowMain: false).talkback.map { Key(kind: $0.0, index: $0.1) }
-        return normalizeLiveStrips(ids, talkback: tb)
+    public static func liveStripsForConfig(_ ids: [String]?, talkback: (StripKind, Int)?) -> [String]? {
+        normalizeLiveStrips(ids, talkback: talkback.map { Key(kind: $0.0, index: $0.1) })
     }
 
     // MARK: Writes
@@ -609,7 +638,10 @@ public final class X32MixerService: MixerService, DebugRouteProvider, @unchecked
         guard let arg = msg.arguments.first else { return }
         if msg.address.hasPrefix("/-stat/solosw/") {
             guard let n = Int(msg.address.dropFirst("/-stat/solosw/".count)), X32Solo.range.contains(n),
-                  let d = arg.doubleValue else { return }
+                  let d = arg.doubleValue else {
+                log.debug("solo reply ignored reason=malformed address=\(msg.address)")
+                return
+            }
             if d >= 0.5 { solos.insert(n) } else { solos.remove(n) }
             soloKnown = true
             synced.insert(msg.address)

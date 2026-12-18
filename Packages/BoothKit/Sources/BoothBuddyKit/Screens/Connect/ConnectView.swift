@@ -2,6 +2,7 @@
 import SwiftUI
 import BoothDesign
 import BoothProtocol
+import BoothSupport
 
 public struct ConnectView: View {
     @Environment(AppModel.self) private var model
@@ -96,7 +97,11 @@ public struct ConnectView: View {
                                     if trimmed != v { manualCode = trimmed }
                                 }
                             PrimaryPillButton("Connect", fullWidth: true) {
-                                let p = UInt16(port) ?? 7777
+                                let p: UInt16
+                                if let v = UInt16(port), v > 0 { p = v } else {
+                                    Log("Connect").debug("manual port invalid length=\(port.count); using 7777")
+                                    p = 7777
+                                }
                                 let h = host.trimmingCharacters(in: .whitespaces)
                                 if manualCode.count == 6 {
                                     model.connectPaired(PairingLink(host: h, port: p, code: manualCode))
