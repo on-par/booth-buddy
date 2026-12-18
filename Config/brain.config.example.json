@@ -1,0 +1,171 @@
+{
+  "brainName": "Booth Mac",
+  "port": 7777,
+  "httpPort": 7778,
+  "sim": {
+    "mixer": false,
+    "propresenter": false,
+    "pco": false,
+    "atem": false,
+    "lighting": false,
+    "audio": false
+  },
+  "mixer": {
+    "host": "192.0.2.10",
+    "port": 10023,
+    "channels": [
+      {
+        "ch": 1,
+        "role": "Lapel"
+      },
+      {
+        "ch": 3,
+        "role": "Vocal"
+      },
+      {
+        "ch": 5,
+        "role": "Keys"
+      },
+      {
+        "ch": 7
+      }
+    ],
+    "mode": "live",
+    "allowMain": false,
+    "criticalMuteGroups": []
+  },
+  "talkback": {
+    "enabled": true,
+    "strip": "ch/32",
+    "armed": false,
+    "maxSeconds": 30,
+    "heartbeatTimeoutMs": 750,
+    "targets": [
+      {
+        "id": "band",
+        "name": "Band IEM",
+        "detail": "6 musicians",
+        "buses": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ]
+      },
+      {
+        "id": "pastor",
+        "name": "Pastor",
+        "detail": "Pastor IEM",
+        "buses": [
+          7
+        ]
+      },
+      {
+        "id": "booth",
+        "name": "Booth",
+        "detail": "Booth wedge",
+        "buses": [
+          8
+        ]
+      }
+    ],
+    "outputDeviceUID": null,
+    "outputChannel": 1
+  },
+  "listen": {
+    "inputDeviceUID": null,
+    "mixes": [
+      {
+        "id": "foh",
+        "name": "FOH",
+        "left": 1,
+        "right": 2
+      },
+      {
+        "id": "broadcast",
+        "name": "Broadcast",
+        "left": 3,
+        "right": 4
+      },
+      {
+        "id": "band",
+        "name": "Band IEM",
+        "left": 5,
+        "right": 6
+      }
+    ]
+  },
+  "propresenter": {
+    "host": "192.0.2.20",
+    "port": 50001,
+    "mode": "live"
+  },
+  "pco": {
+    "serviceTypeId": null,
+    "planId": null,
+    "mode": "live"
+  },
+  "atem": {
+    "host": "192.0.2.30",
+    "mode": "native",
+    "controlArmed": false
+  },
+  "lighting": {
+    "host": "192.0.2.40",
+    "port": 21600,
+    "cues": [
+      {
+        "id": "worship",
+        "name": "Worship",
+        "subtitle": "Warm wash",
+        "page": "Main",
+        "cue": "Worship"
+      },
+      {
+        "id": "walkin",
+        "name": "Walk-in",
+        "subtitle": "House half",
+        "address": "/live/Main/cue/Walk-in/activate"
+      },
+      {
+        "id": "blackout",
+        "name": "Blackout",
+        "transport": "midi",
+        "midiNote": 70
+      }
+    ],
+    "mode": "live",
+    "preset": "lightkey",
+    "page": "Main",
+    "midi": {
+      "enabled": false,
+      "destination": null,
+      "channel": 16,
+      "reservedChannels": [
+        1
+      ],
+      "reservedNotes": [],
+      "monitorSource": null
+    }
+  },
+  "role": "host",
+  "audio": {
+    "mode": "device"
+  },
+  "permissions": {
+    "producer": [
+      "mixer.mics",
+      "pp.basic",
+      "pco",
+      "lighting",
+      "listen",
+      "ptt",
+      "ptt.kill",
+      "chat",
+      "flight",
+      "atem.preview"
+    ]
+  }
+}

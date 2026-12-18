@@ -1,0 +1,5 @@
+// Shared build settings for both app targets. Committed; contains no team id.
+BUNDLE_ID_PREFIX = com.onpar
+DEVELOPMENT_TEAM =
+// Optional, gitignored: copy Local.xcconfig.example to Local.xcconfig and set your team.
+#include? "Local.xcconfig"

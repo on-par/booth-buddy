@@ -1,0 +1,3 @@
+// Copy to Config/Local.xcconfig (gitignored) and set your Apple Developer team id.
+// Or skip this file and choose a team once in Xcode > BoothBuddy target > Signing & Capabilities.
+DEVELOPMENT_TEAM = YOUR_TEAM_ID
