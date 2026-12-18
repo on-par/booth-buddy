@@ -1,7 +1,7 @@
 // Native auto-updater (Apple frameworks only). Reads the public GitHub releases list, offers the highest version that
 // ships a BoothBrain-*.dmg, and installs it only when the operator clicks Install & Restart.
 // Booth safety rule: never restart on its own. A check only ever shows a banner.
-// Install: download (github.com / objects.githubusercontent.com only) -> optional SHA-256 check -> read-only mount ->
+// Install: download (allowlisted GitHub https hosts only) -> optional SHA-256 check -> read-only mount ->
 // codesign + Developer ID team + Gatekeeper checks -> stage beside the installed app -> a detached /bin/sh helper
 // waits for this process to exit, swaps the bundle (old one kept until the swap succeeds) and relaunches.
 import Foundation
@@ -143,7 +143,7 @@ public final class UpdateManager: ObservableObject {
 /// The non-UI steps. Every subprocess runs from an argument array, never a shell string built from release data.
 enum UpdateInstaller {
     static let releasesURL = URL(string: "https://api.github.com/repos/on-par/booth-buddy/releases?per_page=10")!
-    static let allowedDownloadHosts: Set<String> = ["github.com", "objects.githubusercontent.com"]
+    static let allowedDownloadHosts: Set<String> = ["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"]
     static let teamIdentifier = "Q7LB49TPBS"
     static let authority = "Developer ID Application: On PAR Dev, LLC (Q7LB49TPBS)"
     static let stagedName = ".BoothBrain-update.app"
