@@ -49,13 +49,19 @@ public struct BrainConfig: Codable, Equatable, Sendable {
         // Added after v1 (optional)
         /// Ordered Live-tab strips ("ch/5", "dca/2"), edited from the phone or console. nil = the configured channels.
         public var liveStrips: [String]?
+        /// Mute groups (1-6) that phones engage only with a 1 s hold. Release stays a single tap. Default none.
+        public var criticalMuteGroups: [Int] = []
         public init() {}
         public init(from d: Decoder) throws {
             let c = try d.container(keyedBy: CodingKeys.self); let z = Mixer()
             host = c.v(.host, z.host); port = c.v(.port, z.port); channels = c.v(.channels, z.channels)
             mode = c.v(.mode, nil as DeviceMode?); allowMain = c.v(.allowMain, z.allowMain)
             liveStrips = c.v(.liveStrips, nil as [String]?)
+            criticalMuteGroups = c.v(.criticalMuteGroups, z.criticalMuteGroups)
         }
+
+        /// criticalMuteGroups limited to 1-6, sorted, no duplicates.
+        public var validCriticalMuteGroups: [Int] { Array(Set(criticalMuteGroups.filter { (1...6).contains($0) })).sorted() }
     }
 
     public struct TalkTargetConfig: Codable, Equatable, Sendable {
@@ -69,10 +75,12 @@ public struct BrainConfig: Codable, Equatable, Sendable {
     }
 
     public struct Talkback: Codable, Equatable, Sendable {
-        /// Kill switch. false = every press is denied with `disabled`.
-        public var enabled = true
-        /// Strip prefix without leading slash, e.g. "ch/32" or "auxin/07".
-        public var strip = "ch/32"
+        /// Opt-in. false = no talkback at all: no strip is locked or force-muted and every press is refused
+        /// (talkback_disabled). nil (unset) = on with a simulated console, off with a real one (see BrainConfig.talkbackEnabled).
+        public var enabled: Bool?
+        /// Strip prefix without leading slash, e.g. "ch/32" or "auxin/07". nil (unset) = "ch/32" with a simulated
+        /// console, unconfigured with a real one. Empty = unconfigured.
+        public var strip: String?
         /// Real-console talkback ships disarmed. Sim mixer is always treated as armed.
         public var armed = false
         public var maxSeconds = 30
@@ -88,13 +96,13 @@ public struct BrainConfig: Codable, Equatable, Sendable {
         public init() {}
         public init(from d: Decoder) throws {
             let c = try d.container(keyedBy: CodingKeys.self); let z = Talkback()
-            enabled = c.v(.enabled, z.enabled); strip = c.v(.strip, z.strip); armed = c.v(.armed, z.armed)
+            enabled = c.v(.enabled, nil as Bool?); strip = c.v(.strip, nil as String?); armed = c.v(.armed, z.armed)
             maxSeconds = c.v(.maxSeconds, z.maxSeconds); heartbeatTimeoutMs = c.v(.heartbeatTimeoutMs, z.heartbeatTimeoutMs)
             targets = c.v(.targets, z.targets); outputDeviceUID = c.v(.outputDeviceUID, z.outputDeviceUID)
             outputChannel = c.v(.outputChannel, z.outputChannel)
         }
-        /// "/ch/32" style OSC prefix.
-        public var stripPrefix: String { "/" + strip.trimmingCharacters(in: CharacterSet(charactersIn: "/")) }
+        /// "/ch/32" style OSC prefix of the configured strip ("/" when unset or empty).
+        public var stripPrefix: String { "/" + (strip ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "/ ")) }
     }
 
     public struct ListenMixConfig: Codable, Equatable, Sendable {
@@ -340,17 +348,36 @@ public struct BrainConfig: Codable, Equatable, Sendable {
 
     // MARK: Derived
 
+    /// Talkback on/off. Unset = on with a simulated console (the smoke suite and first launch), off with a real one:
+    /// a real booth turns talkback on in the Devices tab once a strip is chosen.
+    public var talkbackEnabled: Bool { talkback.enabled ?? (mixerMode == .sim) }
+
+    /// The configured strip ("ch/32"), or nil when unconfigured. Unset = "ch/32" with a simulated console only.
+    public var talkbackStripSetting: String? {
+        let raw = talkback.strip ?? (mixerMode == .sim ? "ch/32" : "")
+        let s = raw.trimmingCharacters(in: CharacterSet(charactersIn: "/ ").union(.whitespacesAndNewlines))
+        return s.isEmpty ? nil : s
+    }
+
+    /// True only when talkback is enabled AND a strip is configured. Then every talkback interlock applies (strip
+    /// locked, boot / reconnect / shutdown force-mute). False: the Brain never writes or locks any strip for talkback.
+    public var talkbackActive: Bool { talkbackEnabled && talkbackStripSetting != nil }
+
+    /// "/ch/32" style prefix of the talkback strip while talkback is active, else nil.
+    public var talkbackStripPrefix: String? { talkbackActive ? talkbackStripSetting.map { "/" + $0 } : nil }
+
     /// Talkback is armed when the mixer is simulated, or when the real-console config explicitly arms it.
-    /// Never armed without a console or without Brain audio (control-only Host).
+    /// Never armed without a console, without Brain audio (control-only Host) or while talkback is off.
     public var talkbackEffectivelyArmed: Bool {
-        talkback.enabled && mixerMode != .off && audioMode != .off && (mixerMode == .sim || talkback.armed)
+        talkbackActive && mixerMode != .off && audioMode != .off && (mixerMode == .sim || talkback.armed)
     }
 
     public func clientConfig() -> ClientConfig {
         ClientConfig(talkTargets: talkback.targets.map { TalkTarget(id: $0.id, name: $0.name, detail: $0.detail) },
                      listenMixes: listen.mixes.map { ListenMix(id: $0.id, name: $0.name) },
                      pttMaxSec: talkback.maxSeconds, hbIntervalMs: 250, hbTimeoutMs: talkback.heartbeatTimeoutMs,
-                     talkbackArmed: talkbackEffectivelyArmed)
+                     talkbackArmed: talkbackEffectivelyArmed, talkbackEnabled: talkbackActive,
+                     allowMain: mixer.allowMain, criticalMuteGroups: mixer.validCriticalMuteGroups)
     }
 
     // MARK: Files

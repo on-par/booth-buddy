@@ -330,7 +330,7 @@ public final class TalkbackGuard: TalkbackService, @unchecked Sendable {
 
     /// The console did not confirm the mute: critical alert to all clients and keep retrying.
     private func muteUnconfirmed() {
-        hub?.alert(.critical, "TALKBACK MAY BE OPEN — mute the talkback strip on the console")
+        hub?.alert(.critical, "TALKBACK MAY BE OPEN. Mute the talkback strip on the console")
         record("Talkback mute NOT confirmed by console", kind: .issue)
         guard !unconfirmedMuteRetrying else { return }
         unconfirmedMuteRetrying = true

@@ -72,7 +72,7 @@ public final class PTTController {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
                 guard let self, self.releasedPressId == id, self.brainStillOpenForRelease else { return }
                 self.log.warn("brain still open 1.5s after release")
-                self.onLocalAlert?("Talkback may still be open — check the console")
+                self.onLocalAlert?("Talkback may still be open. Check the console")
             }
         }
     }

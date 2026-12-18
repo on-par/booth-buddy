@@ -15,8 +15,8 @@ struct MainTabView: View {
                 .withCommsDock()
                 .tabItem { Label("Live", systemImage: "dot.radiowaves.left.and.right") }
                 .tag(BoothTab.live)
-            NavigationStack { AudioTabView() }
-                .withCommsDock()
+            // Inside the stack: the Mixer's fixed-height strips must see the dock's inset (Audio never pushes views).
+            NavigationStack { AudioTabView().withCommsDock() }
                 .tabItem { Label("Audio", systemImage: "slider.vertical.3") }
                 .tag(BoothTab.audio)
             NavigationStack { RoomTabView() }

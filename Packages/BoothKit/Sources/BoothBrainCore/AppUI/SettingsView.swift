@@ -1,4 +1,4 @@
-// Brain settings that are not per device (name, ports, talkback, listen-in mixes). Devices, audio devices and
+// Brain settings that are not per device (name, ports, talkback timing and arm, listen-in mixes). Devices, audio devices and
 // Planning Center live in the Devices tab. Edits a copy; Apply saves and restarts the Brain (same rule as Devices).
 import SwiftUI
 import BoothDesign
@@ -33,8 +33,8 @@ public struct SettingsView: View {
                 portField("HTTP port (loopback)", value: $cfg.httpPort)
             }
             Section("Talkback") {
-                Toggle("Enabled", isOn: $cfg.talkback.enabled)
-                TextField("Mixer strip (e.g. ch/32)", text: $cfg.talkback.strip)
+                Text("Turn talkback on and pick its strip in the Devices tab (Mixer).")
+                    .font(.callout).foregroundStyle(Theme.Palette.text2)
                 Stepper("Max seconds: \(cfg.talkback.maxSeconds)", value: $cfg.talkback.maxSeconds, in: 5...120)
                 Toggle("Armed (real console)", isOn: $cfg.talkback.armed)
                 Text("Only arm after testing routing on site with nobody wearing in-ears.")

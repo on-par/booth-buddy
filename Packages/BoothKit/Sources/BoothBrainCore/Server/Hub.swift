@@ -30,7 +30,8 @@ public final class Hub: BrainHub, @unchecked Sendable {
 
     public static let capabilities = ["router", "strips", "levels", "devices", "ptt.kill", "pco.control", "atem.control",
                                       "pp.slides", "pp.timers", "lighting.previous", "mixer.solo", "mixer.names", "mixer.dcas",
-                                      "mixer.liveStrips", "lighting.pins"]
+                                      "mixer.liveStrips", "lighting.pins",
+                                      "mixer.armMain", "mixer.focus", "mixer.auxLevels", "talkback.optIn"]
 
     public init(brainName: String, simMode: Bool, clientConfig: ClientConfig, flight: FlightService,
                 hostId: String = UUID().uuidString, deviceModes: [String: DeviceMode] = [:],

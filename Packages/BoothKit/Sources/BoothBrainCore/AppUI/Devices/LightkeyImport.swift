@@ -173,7 +173,7 @@ private struct LightkeyPreviewSheet: View {
                         Divider()
                         Text("Rejected").font(Theme.Font.callout.weight(.semibold)).foregroundStyle(Theme.Palette.warning)
                         ForEach(catalog.rejected) { r in
-                            Text("\(r.text) — \(r.reason)").font(Theme.Font.footnote).foregroundStyle(Theme.Palette.text2)
+                            Text("\(r.text): \(r.reason)").font(Theme.Font.footnote).foregroundStyle(Theme.Palette.text2)
                         }
                     }
                 }

@@ -4,6 +4,8 @@
 // Boot order: config -> HostGuard -> hub + flight -> mixer (sim server first if sim)
 //             -> await talkback.bootForceMute() -> audio -> other adapters -> router -> WebSocket listener + Bonjour.
 // Clients cannot connect before the force-mute attempt completes. The same order runs on every restart/Apply.
+// Talkback is opt-in: with talkback off (talkback.enabled false or no strip) DisabledTalkbackService stands in and the
+// Brain sends no boot, reconnect or shutdown mute to any strip.
 // start() is fail-clean: anything it started is torn down (listeners awaited) before the error is rethrown.
 @_exported import BoothProtocol
 @_exported import BoothSupport
@@ -154,7 +156,9 @@ public final class BrainRuntime: @unchecked Sendable {
         let mixer: MixerService
         switch cfg.mixerMode {
         case .sim:
-            let sim = SimX32Server(port: cfg.simX32Port, talkbackStrip: cfg.talkback.stripPrefix)
+            // The simulator seeds its talkback strip unmuted and on LR (boot must fix it); with talkback off that is
+            // simply an ordinary open channel.
+            let sim = SimX32Server(port: cfg.simX32Port, talkbackStrip: cfg.talkbackStripPrefix ?? "/ch/32")
             try sim.start()
             simX32 = sim
             simConsole = sim
@@ -176,13 +180,24 @@ public final class BrainRuntime: @unchecked Sendable {
         case .sim: sink = SimTalkbackSink()
         case .off: sink = OffTalkbackSink()
         }
-        let guardian = TalkbackGuard(config: cfg.talkback, enabled: cfg.talkback.enabled,
+        let guardian: TalkbackService
+        if cfg.talkbackActive {
+            var tb = cfg.talkback
+            tb.strip = cfg.talkbackStripSetting
+            guardian = TalkbackGuard(config: tb, enabled: true,
                                      armed: cfg.talkbackEffectivelyArmed, maxSeconds: cfg.talkback.maxSeconds,
                                      gate: mixer.gate, sink: sink, hub: hub,
                                      mixerOnline: { [weak mixer] in mixer?.isOnline ?? false },
                                      audioLive: cfg.audioMode == .device)
+        } else {
+            log.info("talkback off (enabled=\(cfg.talkbackEnabled) strip=\(cfg.talkbackStripSetting == nil ? "unset" : "set")): "
+                     + "no talkback strip locked or muted")
+            guardian = DisabledTalkbackService(hub: hub, maxSeconds: cfg.talkback.maxSeconds)
+        }
         bootCleanup.append { await guardian.shutdown() }
-        if cfg.mixerMode != .off {
+        if !cfg.talkbackActive {
+            await guardian.bootForceMute()
+        } else if cfg.mixerMode != .off {
             await waitForMixer(mixer, timeoutMs: 1500)
             await guardian.bootForceMute()
         } else {

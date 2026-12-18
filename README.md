@@ -35,9 +35,10 @@ Headless Remote Console check against a running Host: `boothbrain --remote-check
 - **One Host per booth.** The Host is the BoothBrain app (or `boothbrain`) on the booth Mac. It alone talks to the console, ProPresenter, Planning Center, the switcher and lighting, and it alone owns Brain audio and talkback.
 - **Remote Consoles.** Any other Mac runs the same BoothBrain app as a Remote Console: launch with `-bbRole remote` (optionally `-bbHost <host> -bbPort 7777 -bbCode <code>`), or pick a Host from the Bonjour list. A Remote Console is a WebSocket client with the `console` role. It never builds mixer, talkback or audio services, never promotes itself to Host, and greys out while disconnected.
 - **Phones** connect to the Host as before (role `producer`). To pair a phone, click **Pair iPhone** in the Host's status bar and scan the QR code with Booth Buddy (or the Camera app). The code holds only `boothbuddy://pair?host=&port=&code=&name=` (the 6-digit pairing code, never a secret); the same code and address are shown for manual entry. The phone accepts a link only for a LAN host (private or link-local IP, or a `.local` name), and a link opened from outside the app (Camera, Safari, Messages) always asks before it connects or switches Brains.
-- **iPhone layout.** Once connected the phone has four tabs, each with the comms dock (Listen In, Hold to Talk, and a Clear Solo bar while any console solo is on): **Live** (PCO hero, ProPresenter, switcher and lighting status, Live strips), **Audio** (listen source and submix, channels with solo and mute, Refresh Names, rename, talkback), **Room** (Lightkey scenes, switcher, full ProPresenter) and **Booth** (rundown, team, chat, flight recorder). `-bbRoute audio|room|serviceFlow` opens a tab at launch.
+- **iPhone layout.** Once connected the phone has four tabs, each with the comms dock (Listen In, Hold to Talk, and a Clear Solo bar while any console solo is on): **Live** (PCO hero, ProPresenter, switcher and lighting status, Live strips), **Audio**, **Room** (Lightkey scenes, switcher, full ProPresenter) and **Booth** (rundown, team, chat, flight recorder). `-bbRoute audio|room|serviceFlow` opens a tab at launch.
+- **Audio tab.** A Quick | Mixer toggle (remembered per phone) and a Main LR pill sit under the title; Refresh Names is the icon button beside it. **Quick** is the listen source, the configured channels (solo, mute with a confirm, rename) and the Talkback card. **Mixer** is a banked surface: Ch 1-8, 9-16, 17-24, 25-32, Aux 1-8, Bus 1-8, 9-16, DCA 1-8 and Mute Grps (amber dot while any group is muted). Portrait shows four strips per page (swipe or tap 1-4 / 5-8); landscape shows all eight with a compact top row and its own compact tab row and dock. Each strip has a header (CH 01, AUX 3, BUS 12, DCA 4), a two-line scribble name (long-press renames Ch 1-32), a fader with a live meter (no meter on DCAs), the dB value, S (solo) and M (instant mute, no confirm). Faders never jump to a tap: a drag starts only on the thumb, moves relative to the grab point, locks after 6 pt vertical (10 pt sideways goes to the page swipe), and holding still 0.4 s or drifting 40 pt sideways switches to fine (1/4) movement. The X32 taper puts 0 dB at 0.75. Drags send at most 25 times a second, then the exact final value; a refused write snaps back to the board value with an amber notice. Strips dim to 45% while offline and meters go dark after 3 s without levels. Without `mixer.full` (see Devices) a phone sees aux, buses, DCA faders and mute groups read-only. Mute groups: tap toggles; groups listed in `mixer.criticalMuteGroups` engage only after a 1 s hold. Main LR is read-only unless `mixer.allowMain` is on; then a 1.5 s hold arms it for that phone (15 s idle, closing the sheet, a disconnect or the background disarms it), and mute or unmute asks first.
 - **HostGuard.** Before a non-sim Host starts, it browses Bonjour for about 1.5 s and refuses to start if another non-sim Host is already advertising (TXT `role=host`, `sim=0`, different `id`). `--allow-second-host` overrides it. Sim Hosts never block and are never blocked.
-- **Control-only Wi-Fi Host fallback.** If the Host Mac has no audio interface (for example a laptop on Wi-Fi), set `audio.mode: "off"`: listen-in is off, talkback is refused, and the talkback strip is still force-muted at boot, on reconnect and at shutdown.
+- **Control-only Wi-Fi Host fallback.** If the Host Mac has no audio interface (for example a laptop on Wi-Fi), set `audio.mode: "off"`: listen-in is off, talkback is refused, and (when talkback is on) the talkback strip is still force-muted at boot, on reconnect and at shutdown.
 
 The Mac window has one sidebar: Overview, Service, Slides, Audio, Switcher, Lights, Comms and Devices. `-bbTab <name>` opens a tab at launch. Panels show a SIM tag for simulated devices and dim when their data is stale.
 
@@ -63,6 +64,8 @@ project.yml               XcodeGen spec; BoothBuddy.xcodeproj is generated from 
 
 ## Safety model (talkback)
 
+Talkback is opt-in. It is on only when `talkback.enabled` is true AND `talkback.strip` names a strip (Devices tab, Mixer card). Unset keys mean on with `ch/32` for a simulated console and off for a real one. While talkback is off the Brain sends no boot, reconnect or shutdown mute, locks no strip (ch/32 is an ordinary channel on the phone and in the console policy), and refuses every press with `talkback_disabled`; the phone shows Hold to Talk as not set up. Everything below applies, unchanged, whenever talkback is on.
+
 Booth Brain alone decides whether talkback is open. `TalkbackGuard` is the only code allowed to open the console strip or the Brain audio gate.
 
 - **S1 Force-mute:** at boot (before any phone can connect), on console reconnect and on shutdown, the Brain mutes the talkback strip, turns all its sends off, clears LR and mono, and reads back.
@@ -80,7 +83,7 @@ Booth Brain alone decides whether talkback is open. `TalkbackGuard` is the only 
 - **S13 No default audio device:** with real Brain audio (`audio.mode: "device"`), talkback never plays through the Mac's default output and listen-in never taps the default input. An unset or missing device means talkback is refused (`audio_unavailable`).
 - **S14 Restart and Apply:** every restart (including Apply from the Devices tab) runs the boot order again, so the strip is force-muted before any client can connect. Apply is refused while someone is talking unless the operator confirms, which closes talkback first.
 
-If the console cannot confirm a mute, every phone gets a critical alert: "TALKBACK MAY BE OPEN — mute the talkback strip on the console". If Booth Brain crashes while talkback is open, the strip stays open (silent) until the Brain restarts.
+If the console cannot confirm a mute, every phone gets a critical alert: "TALKBACK MAY BE OPEN. Mute the talkback strip on the console". If Booth Brain crashes while talkback is open, the strip stays open (silent) until the Brain restarts.
 
 ## Safety model (commands)
 
@@ -92,7 +95,7 @@ Every command from phones, the Host window and Remote Consoles goes through one 
 - **C4 Expect-state:** cut/auto/program carry the program and preview the operator saw, stream/record carry the state they saw, PCO advance carries the item id. A mismatch is refused with `stale_state`.
 - **C5 Serial and dedupe:** one command at a time per device. A retry with the same id, or the same trigger from anyone within 300 ms, is acknowledged `deduped` and not run again.
 - **C6 Console write policy:** outside the talkback gate, only on/mute and fader of channels, aux inputs, buses, DCAs, mute groups (and Main LR when armed) are writable. The talkback strip (any spelling), sends, LR/mono assigns, talkback config, scene/snippet recall, routing and headamps are never reachable (`locked_talkback` or a refusal). Two typed exceptions have their own checks and are read back: input channel names (`/ch/NN/config/name`, 1-12 printable ASCII, never the talkback strip, refused with `talkback_active` while talkback is open) and solo switches (`/-stat/solosw/NN` except the talkback strip's, and `/-stat/clear/solo`). Solo is monitoring only: it never changes what the room hears. A DCA or mute group that the boot check reads as holding the talkback strip is refused (`locked_talkback`).
-- **C7 Disarmed by default:** live switcher writes need `atem.controlArmed: true`; Main LR needs `mixer.allowMain: true`. Otherwise `not_armed`. The simulators are always armed.
+- **C7 Disarmed by default:** live switcher writes need `atem.controlArmed: true`; Main LR needs `mixer.allowMain: true` and a per-session arm (`mixer.armMain`, which ends after 15 s without a Main LR write and on disconnect). Otherwise `not_armed`. The simulators are always armed.
 - **C8 Honest state:** lighting OSC and MIDI are "sent hh:mm:ss · unconfirmed", never confirmed. After lighting next/previous the Brain does not guess which cue is live. Red means on air only.
 
 ## Lighting and MIDI
@@ -108,8 +111,8 @@ Every command from phones, the Host window and Remote Consoles goes through one 
 Config lives outside the repo at `~/Library/Application Support/BoothBrain/config.json`. It is written on first launch with every simulator on. See `Config/brain.config.example.json` for every key. All IPs in this repo are placeholders (`192.0.2.x`).
 
 - `sim.*` or per-device `mode` (`sim`, `live`, `off`; `atem.mode` is `sim`, `native`, `off`): what each device runs as. A `mode` key wins over `sim.*`. With any real integration enabled, the Brain generates a random 6-digit pairing code, saves it in the config and shows it in its window and log.
-- `mixer`: X32/M32 host and port 10023, the channels phones show (`ch`, `role`), `allowMain` (default `false`) and `liveStrips` (the phone's Live-tab strips, e.g. `["ch/1", "dca/2"]`; saved from the phone, unset = the configured channels).
-- `talkback`: `strip` (e.g. `ch/32` or `auxin/07`), `armed`, `maxSeconds`, `heartbeatTimeoutMs`, `targets` (`id`, `name`, `detail`, `buses`), `outputDeviceUID`, `outputChannel`. Set `enabled: false` to force-disable talkback.
+- `mixer`: X32/M32 host and port 10023, the channels phones show (`ch`, `role`), `allowMain` (default `false`), `criticalMuteGroups` (default `[]`) and `liveStrips` (the phone's Live-tab strips, e.g. `["ch/1", "dca/2"]`; saved from the phone, unset = the configured channels).
+- `talkback`: `enabled` and `strip` (e.g. `ch/32` or `auxin/07`; both opt-in, see the talkback safety model), `armed`, `maxSeconds`, `heartbeatTimeoutMs`, `targets` (`id`, `name`, `detail`, `buses`), `outputDeviceUID`, `outputChannel`.
 - `listen`: `inputDeviceUID` and the mixes (`id`, `name`, 1-based `left`/`right` input channels).
 - `propresenter`: host and port of the ProPresenter Network API.
 - `pco`: `serviceTypeId` and optional `planId`. The Planning Center app id and secret go in the Devices tab on the Host (stored in the Keychain) or the `PCO_APP_ID` / `PCO_SECRET` environment variables for the CLI.
@@ -119,13 +122,13 @@ Config lives outside the repo at `~/Library/Application Support/BoothBrain/confi
 - `permissions`: role to permission groups, e.g. `{"producer": ["pco", "chat", "ptt", "ptt.kill"]}`.
 - `role` (`host` or `remote`), `hostId` and `simPortBase` (simulator ports, default 20000).
 
-The Devices tab on the Host edits these per device (mode, endpoint, Test, Discover) and applies them with one Apply. Planning Center credentials are stored only in the Keychain.
+The Devices tab on the Host edits these per device (mode, endpoint, Test, Discover) and applies them with one Apply. The Mixer card also holds Talkback enabled and strip, `allowMain`, `criticalMuteGroups`, and "Phones get full mixer control" (adds `mixer.full` to the producer role). Planning Center credentials are stored only in the Keychain.
 
 ## Sunday hardware checklist
 
 1. Console is an X32 or M32 (Wing is not supported yet). `/xremote` serves at most four clients; count the existing iPad and editor apps.
 2. Audio into the Brain Mac (USB card or Dante Virtual Soundcard). Patch the FOH, Broadcast and Band IEM mixes to card outputs and set `listen.mixes`.
-3. Patch a card-return channel to a dedicated talkback strip. It must not be assigned to LR or mono, and its sends must go to in-ear buses only. Set `talkback.strip`, the target buses and the output device and channel.
+3. Patch a card-return channel to a dedicated talkback strip. It must not be assigned to LR or mono, and its sends must go to in-ear buses only. Turn talkback on and set its strip in the Devices tab (Mixer), then the target buses and the output device and channel. Without this, talkback stays off and no channel is touched.
 4. Keep talkback disarmed until the routing is tested on site with nobody wearing in-ears. Then set `talkback.armed: true`.
 5. ProPresenter: enable the Network API and set its host and port.
 6. Planning Center: a Personal Access Token, the service type id, and PCO Live control permission for that user.

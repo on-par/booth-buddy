@@ -218,8 +218,15 @@ public final class SimX32Server: SimConsoleDebug, DebugRouteProvider, @unchecked
                 ch[i] = Float((params[base + "/mix/fader"]?.doubleValue ?? 0.7) * (0.02 + 0.3 * wave(i)))
             }
         }
-        // /meters/1: 96 values, the 32 input channels first (the rest stays 0 here).
-        let m1 = OSCMessage("/meters/1", [.blob(Self.blob(ch + [Float](repeating: 0, count: 64)))]).encoded()
+        var aux = [Float](repeating: 0, count: 8)
+        for i in 0..<8 {
+            let base = String(format: "/auxin/%02d", i + 1)
+            if on(base + "/mix/on") {
+                aux[i] = Float((params[base + "/mix/fader"]?.doubleValue ?? 0.6) * (0.02 + 0.3 * wave(32 + i)))
+            }
+        }
+        // /meters/1: 96 values, the 32 input channels first, then aux in 1-8 (the rest stays 0 here).
+        let m1 = OSCMessage("/meters/1", [.blob(Self.blob(ch + aux + [Float](repeating: 0, count: 56)))]).encoded()
         // /meters/2: 49 values: bus 1-16, matrix 1-6, main L, main R, mono, then gain reduction (0 here).
         var m2 = [Float](repeating: 0, count: 49)
         let mix = ch.max() ?? 0

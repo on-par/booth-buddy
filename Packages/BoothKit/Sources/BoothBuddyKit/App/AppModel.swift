@@ -42,6 +42,11 @@ public enum BoothTab: String, Hashable, CaseIterable, Sendable {
     case live, audio, room, booth
 }
 
+/// The Audio tab's two surfaces. Persisted per phone.
+public enum AudioSurface: String, Hashable, CaseIterable, Sendable {
+    case quick, mixer
+}
+
 /// Refresh Names progress on the Audio tab.
 public enum NamesRefreshState: Equatable, Sendable {
     case idle, refreshing, synced(Date), failed
@@ -102,6 +107,25 @@ public final class AppModel {
 
     // MARK: Console
     public var namesRefresh: NamesRefreshState = .idle
+
+    // MARK: Banked mixer (Audio tab, Mixer surface). See AppModel+Mixer.swift.
+    /// Quick or Mixer, persisted per phone across launches. Switching never touches solo, Listen In or talkback.
+    public var audioSurface: AudioSurface = .quick {
+        didSet { if oldValue != audioSurface { defaults.set(audioSurface.rawValue, forKey: Key.audioSurface) } }
+    }
+    public var mixerBank: MixerBank = .ch1
+    /// Portrait page inside an 8-strip bank: 0 = strips 1-4, 1 = strips 5-8.
+    public var mixerPage = 0
+    /// mixer.levels (10 Hz) while the Mixer surface is on screen.
+    public var levels = MixerLevels()
+    /// No mixer.levels for more than 3 s: meters go dark.
+    public var levelsStale = true
+    /// Local mirror of the Brain's Main LR arm (15 s idle). nil = disarmed.
+    public var mainArmedUntil: Date?
+    /// Fader values shown instead of the board's while dragging and briefly after release (echo suppression).
+    public var faderOverrides: [String: Double] = [:]
+    /// The Audio tab is showing the landscape Mixer (it draws its own compact tab row and dock).
+    public var audioLandscapeMixer = false
     /// Feature words from welcome. nil = a Brain that predates capabilities.
     public var capabilities: [String]?
 
@@ -148,10 +172,20 @@ public final class AppModel {
     @ObservationIgnored private var noticeToken = 0
     /// Callbacks for commands whose screen shows the result itself (no generic notice), by command id.
     @ObservationIgnored private var ackHandlers: [String: (Ack) -> Void] = [:]
-    @ObservationIgnored private let log = Log("AppModel")
-    @ObservationIgnored private let defaults = UserDefaults.standard
+    @ObservationIgnored let log = Log("AppModel")
+    @ObservationIgnored let defaults = UserDefaults.standard
+    // Banked mixer bookkeeping (AppModel+Mixer.swift).
+    @ObservationIgnored var levelsAtMono: Int64 = 0
+    @ObservationIgnored var mixerVisible = false
+    @ObservationIgnored var faderLastSend: [String: Int64] = [:]
+    @ObservationIgnored var faderPending: [String: Double] = [:]
+    @ObservationIgnored var faderGeneration: [String: Int] = [:]
+    @ObservationIgnored var faderRejected: Set<String> = []
+    @ObservationIgnored var faderScheduled: Set<String> = []
+    @ObservationIgnored var backgroundToken = 0
 
-    private enum Key {
+    enum Key {
+        static let audioSurface = "bb.audioSurface"
         static let clientId = "bb.clientId"
         static let pairCode = "bb.pairCode"
         static let lastBrain = "bb.lastBrain"
@@ -179,6 +213,7 @@ public final class AppModel {
             listenDelayMs = 300
         } else {
             self.me = Peer(clientId: AppModel.persistentClientId(defaults), name: "Producer", role: "producer", online: true)
+            if let raw = defaults.string(forKey: Key.audioSurface), let s = AudioSurface(rawValue: raw) { audioSurface = s }
         }
     }
 
@@ -441,6 +476,9 @@ public final class AppModel {
         pttCtl?.handle(state: w.snapshot.ptt)
         send(.chatHistory(ChatHistoryRequest(channelId: "booth")))
         send(.flightList)
+        // A new session has no Main LR arm and no levels subscription.
+        resetMixerSession()
+        if mixerVisible { sendMixerSubscription() }
     }
 
     private func handleDisconnect(reason: String) {
@@ -451,8 +489,9 @@ public final class AppModel {
         failAckHandlers("Disconnected")
         if namesRefresh == .refreshing { namesRefresh = .failed }
         pendingConfirm = nil
+        resetMixerSession()
         if hasSession {
-            banner = "Disconnected — talkback auto-muted by Booth Brain"
+            banner = talkbackConfigured ? "Disconnected. Talkback auto-muted by Booth Brain" : "Disconnected. Reconnecting to Booth Brain"
             connection = .connecting
         } else if case .needsPairing = connection {
             // keep
@@ -507,8 +546,10 @@ public final class AppModel {
         case .mixerStrips(let s):
             // Names for every input and DCA (Customize Strips, Live chips) and the locked talkback strip.
             snapshot.strips = s.strips
-        case .mixerLevels:
-            break
+        case .mixerLevels(let l):
+            levels = l
+            levelsAtMono = MonotonicClock.nowMs()
+            if levelsStale { levelsStale = false }
         case .unknown(let t):
             log.debug("ignored message type=\(t)")
         }
@@ -543,6 +584,7 @@ public final class AppModel {
             return type.hasPrefix("atem.") ? "Switcher control disarmed on the Brain" : "Not armed on the Brain"
         case .notController: return "You are not the PCO Live controller. Take control first"
         case .lockedTalkback: return "Talkback strip is controlled by Booth Brain"
+        case .talkbackDisabled: return AppModel.talkbackSetupText
         case .unsupported: return "Not supported by this Booth Brain"
         case .talkbackActive: return "Talkback is open. Try again after it closes"
         default: return error ?? "Command failed"
@@ -591,7 +633,7 @@ public final class AppModel {
 
     public func cancelPending() { pendingConfirm = nil }
 
-    private func showNotice(_ text: String) {
+    func showNotice(_ text: String) {
         notice = text
         noticeToken += 1
         let token = noticeToken
@@ -669,6 +711,7 @@ public final class AppModel {
 
     private func tick() {
         if let off = conn?.clockOffsetMs, off != clockOffsetMs, isConnected { clockOffsetMs = off }
+        mixerTick()
         guard listen.active, let p = player else {
             if listenDelayMs != nil { listenDelayMs = nil }
             return
@@ -713,7 +756,7 @@ public final class AppModel {
 
     /// Sends a command with an id so the Brain acks it. Dropped while disconnected (no offline queue).
     /// With `onAck` the caller shows the result itself (called on main; a 10 s timeout or a drop fails it).
-    private func send(_ message: ClientMessage, onAck: ((Ack) -> Void)? = nil) {
+    func send(_ message: ClientMessage, onAck: ((Ack) -> Void)? = nil) {
         guard isConnected else {
             log.debug("send dropped type=\(message.type) reason=disconnected")
             onAck?(Ack(id: "local", ok: false, error: "Not connected", code: "disconnected"))
@@ -938,6 +981,10 @@ public final class AppModel {
 
     public func pttPress() {
         guard isConnected else { return }
+        guard talkbackConfigured else {
+            showTalkbackSetup()
+            return
+        }
         switch micPermission {
         case .granted:
             pttCtl?.press(targetId: selectedTargetId)
@@ -1001,5 +1048,11 @@ public final class AppModel {
     public func sceneBecameInactive() {
         openChatId = nil
         pttRelease()
+        scheduleBackgroundDisarm()
+    }
+
+    /// Back in the foreground within the grace: an armed Main LR stays armed (its idle timer still runs).
+    public func sceneBecameActive() {
+        backgroundToken += 1
     }
 }

@@ -12,7 +12,7 @@ struct TalkbackCard: View {
     private var micDenied: Bool { model.micPermission == .denied }
     private var enabled: Bool { armed && !micDenied }
     private var target: TalkTarget? { model.selectedTarget }
-    private var targetName: String { target?.name ?? "—" }
+    private var targetName: String { target?.name ?? "No target" }
 
     private var statusText: String {
         switch model.pttUI {
@@ -35,6 +35,29 @@ struct TalkbackCard: View {
     }
 
     var body: some View {
+        if model.talkbackConfigured { configured } else { notSetUpCard }
+    }
+
+    /// Talkback is off on the Brain (opt-in). Nothing to hold; tapping says where to turn it on.
+    private var notSetUpCard: some View {
+        Button { model.showTalkbackSetup() } label: {
+            VStack(spacing: Theme.Space.xs) {
+                Image(systemName: "mic.slash").font(.system(size: 34, weight: .semibold)).foregroundStyle(Theme.Palette.text3)
+                Text("Talkback is not set up").font(Theme.Font.headline).foregroundStyle(Theme.Palette.text)
+                Text("Set up a talkback channel in BoothBrain Devices on Mac")
+                    .font(Theme.Font.callout).foregroundStyle(Theme.Palette.text2).multilineTextAlignment(.center)
+            }
+            .padding(Theme.Space.s)
+            .frame(maxWidth: .infinity)
+            .background(Theme.Palette.surface, in: RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+                .strokeBorder(Theme.Palette.hairlineStrong, style: StrokeStyle(lineWidth: 1, dash: [5, 4])))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Talkback is not set up")
+    }
+
+    private var configured: some View {
         VStack(spacing: Theme.Space.s) {
             card
             if model.otherOnAir && model.can("ptt.kill") { endTalkbackRow }

@@ -1,6 +1,8 @@
 // Root view: Connect screen until a session exists, then the four tabs. Overlays the disconnect banner and the newest
 // critical alert. boothbuddy://pair links (system Camera, scanner) connect straight away.
 import SwiftUI
+import UIKit
+import BoothSupport
 import BoothDesign
 import BoothProtocol
 
@@ -47,7 +49,7 @@ public struct BoothBuddyRoot: View {
             Text("\(link.host):\(String(link.port))" + (model.isConnected ? "\nThis leaves \(model.brainName)." : ""))
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { model.sceneBecameInactive() }
+            if phase != .active { model.sceneBecameInactive() } else { model.sceneBecameActive() }
         }
         .onChange(of: model.isConnected, initial: true) { _, connected in
             if connected { applyScreenshotRoute() }
@@ -117,5 +119,17 @@ public struct BoothBuddyRoot: View {
         case "room": model.selectedTab = .room
         default: break
         }
+        if let b = args.firstIndex(of: "-bbBank"), args.indices.contains(b + 1), let bank = MixerBank(rawValue: args[b + 1]) {
+            model.selectBank(bank)
+        }
+        #if targetEnvironment(simulator)
+        // Simulator screenshot hook: `-bbOrientation landscape` rotates the scene (there is no rotate in simctl).
+        if let o = args.firstIndex(of: "-bbOrientation"), args.indices.contains(o + 1), args[o + 1] == "landscape",
+           let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { error in
+                Log("Root").warn("orientation request failed error=\(errorCode(error))")
+            }
+        }
+        #endif
     }
 }

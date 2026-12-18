@@ -55,6 +55,8 @@ public enum AckCode: String, Codable, Equatable, Sendable {
     case talkbackActive = "talkback_active"
     /// The console answered, but with a different value than the one sent.
     case readbackMismatch = "readback_mismatch"
+    /// Talkback is off on this Brain (opt-in, or no strip configured). A press is refused.
+    case talkbackDisabled = "talkback_disabled"
 }
 
 // MARK: Mixer
@@ -82,7 +84,19 @@ public struct SetStrip: Codable, Equatable, Sendable {
 
 public struct MixerSubscribe: Codable, Equatable, Sendable {
     public var levels: Bool
-    public init(levels: Bool) { self.levels = levels }
+    // Added after v1 (optional)
+    /// Strip ids the client is showing ("ch/9", "auxin/1", "bus/12", "dca/3", "mutegroup/1", "main/1"). The Brain
+    /// polls these first. nil = unchanged; empty = none.
+    public var focus: [String]?
+    public init(levels: Bool, focus: [String]? = nil) { self.levels = levels; self.focus = focus }
+}
+
+/// Payload of mixer.armMain: arms (or disarms) Main LR writes for this session. Only with mixer.allowMain on the
+/// Brain. The arm ends by itself after MixerArmMain.idleTimeoutMs without a Main LR write, and on disconnect.
+public struct MixerArmMain: Codable, Equatable, Sendable {
+    public var armed: Bool
+    public init(armed: Bool) { self.armed = armed }
+    public static let idleTimeoutMs: Int64 = 15_000
 }
 
 public struct MixerStrip: Codable, Equatable, Sendable, Identifiable {
@@ -114,7 +128,12 @@ public struct MixerLevels: Codable, Equatable, Sendable {
     public var ch: [Double]
     public var bus: [Double]
     public var main: [Double]
-    public init(ch: [Double] = [], bus: [Double] = [], main: [Double] = []) { self.ch = ch; self.bus = bus; self.main = main }
+    // Added after v1 (optional)
+    /// Aux inputs 1-8 when the console's meter block carries them. nil = not metered.
+    public var aux: [Double]?
+    public init(ch: [Double] = [], bus: [Double] = [], main: [Double] = [], aux: [Double]? = nil) {
+        self.ch = ch; self.bus = bus; self.main = main; self.aux = aux
+    }
 }
 
 // MARK: Presentation

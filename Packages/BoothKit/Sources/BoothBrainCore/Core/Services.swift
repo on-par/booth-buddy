@@ -93,6 +93,10 @@ public protocol MixerService: AnyObject {
     func rename(channel: Int, name: String) async throws
     /// Validated Live-tab strip ids (nil = default). Published in mixer.state.
     func setLiveStrips(_ ids: [String]?) throws
+    /// Strips a client shows ("ch/9", "bus/12"): read first and on a short paced cycle. Empty clears it.
+    func setFocus(clientId: String, strips: [String])
+    /// A client disconnected: forget its focus.
+    func clientGone(_ clientId: String)
 }
 
 public extension MixerService {
@@ -102,6 +106,9 @@ public extension MixerService {
     func refreshNames() async throws -> Int { throw ServiceError.unsupported("mixer.refreshNames") }
     func rename(channel: Int, name: String) async throws { throw ServiceError.unsupported("mixer.rename") }
     func setLiveStrips(_ ids: [String]?) throws { throw ServiceError.unsupported("mixer.setLiveStrips") }
+    /// Adapters without focused polling read everything on their own schedule.
+    func setFocus(clientId: String, strips: [String]) {}
+    func clientGone(_ clientId: String) {}
 }
 
 /// Debug hooks of the simulated console (sim mode only).

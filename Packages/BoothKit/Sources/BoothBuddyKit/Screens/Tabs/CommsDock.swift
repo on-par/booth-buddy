@@ -1,5 +1,6 @@
 // Floating comms dock on every tab: amber Clear Solo bar (while any console solo is on), then Listen In (~53%) and
 // Hold to Talk (~47%) in one 60 pt row with 8 pt padding, 12 pt side insets, 8 pt above the tab bar.
+// The landscape Mixer draws its own slim dock in its bottom row, so this one steps aside there.
 import SwiftUI
 import BoothProtocol
 import BoothDesign
@@ -8,6 +9,14 @@ struct CommsDock: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        if model.audioLandscapeMixer && model.selectedTab == .audio {
+            EmptyView()
+        } else {
+            dock
+        }
+    }
+
+    private var dock: some View {
         VStack(spacing: Theme.Space.xs) {
             if !model.solos.isEmpty { ClearSoloBar() }
             GeometryReader { g in
@@ -168,6 +177,33 @@ struct TalkPill: View {
     private var armed: Bool { model.config.talkbackArmed }
 
     var body: some View {
+        if model.talkbackConfigured { talk } else { notSetUp }
+    }
+
+    /// Talkback is off on the Brain (opt-in, no strip). Tapping explains where to set it up.
+    private var notSetUp: some View {
+        Button { model.showTalkbackSetup() } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "mic.slash")
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Talkback off").font(Theme.Font.callout.weight(.bold)).lineLimit(1).minimumScaleFactor(0.75)
+                    Text("Not set up").font(Theme.Font.footnote).lineLimit(1).opacity(0.75)
+                }
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(Theme.Palette.text2)
+            .padding(.horizontal, Theme.Space.s - 2)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .background(Theme.Palette.surface2, in: Capsule())
+            .overlay(Capsule().strokeBorder(Theme.Palette.hairlineStrong, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Talkback not set up")
+        .accessibilityHint("Set up a talkback channel in BoothBrain Devices on Mac")
+    }
+
+    private var talk: some View {
         let ui = model.pttUI
         let onAir = ui == .onAir
         let target = model.selectedTarget?.name ?? "Talk"

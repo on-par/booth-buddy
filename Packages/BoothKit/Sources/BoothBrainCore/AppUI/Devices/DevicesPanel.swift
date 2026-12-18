@@ -172,6 +172,7 @@ struct DeviceCard: View {
         case "mixer":
             hostPort($draft.mixer.host, $draft.mixer.port)
             ProbeButton(title: "Test") { await DeviceProbe.x32Info(host: draft.mixer.host, port: draft.mixer.port) }
+            MixerSafetyFields(draft: $draft)
         case "propresenter":
             hostPort($draft.propresenter.host, $draft.propresenter.port)
             ProbeButton(title: "Test") {
@@ -290,5 +291,100 @@ struct DiscoverButton: View {
                 Button("\(r.name)  \(r.host):\(r.port)") { pick(r) }.buttonStyle(.link).font(Theme.Font.footnote)
             }
         }
+    }
+}
+
+/// Mixer card: opt-in talkback (on/off and strip), Main LR permission, critical mute groups and phone mixer access.
+/// Edits the draft only; Apply saves and restarts Booth Brain (the boot order then mutes the strip if talkback is on).
+struct MixerSafetyFields: View {
+    @Binding var draft: BrainConfig
+    @State private var criticalText = ""
+    @State private var loaded = false
+
+    private var stripText: Binding<String> {
+        Binding(get: { draft.talkbackStripSetting ?? "" },
+                set: { draft.talkback.strip = $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+    }
+
+    private var talkbackOn: Binding<Bool> {
+        Binding(get: { draft.talkbackEnabled }, set: { draft.talkback.enabled = $0 })
+    }
+
+    /// The same parse the console write policy uses: ch/1-32 or auxin/1-8.
+    private var stripValid: Bool {
+        guard let s = draft.talkbackStripSetting else { return false }
+        let parts = s.lowercased().split(separator: "/").map(String.init)
+        guard parts.count == 2, let n = Int(parts[1]) else { return false }
+        switch parts[0] {
+        case "ch": return (1...32).contains(n)
+        case "auxin": return (1...8).contains(n)
+        default: return false
+        }
+    }
+
+    private var phonesFullMixer: Binding<Bool> {
+        Binding(get: { (draft.permissions?["producer"] ?? CommandPolicy.producerDefault).contains("mixer.full") },
+                set: { on in
+                    var perms = draft.permissions ?? [:]
+                    var groups = perms["producer"] ?? CommandPolicy.producerDefault
+                    groups.removeAll { $0 == "mixer.full" }
+                    if on { groups.append("mixer.full") }
+                    perms["producer"] = groups
+                    draft.permissions = perms
+                })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.xs) {
+            Divider().padding(.vertical, 2)
+            Text("Talkback").font(Theme.Font.label).foregroundStyle(Theme.Palette.text2)
+            HStack(spacing: Theme.Space.s) {
+                Toggle("Talkback enabled", isOn: talkbackOn)
+                devicesRow("Talkback strip") {
+                    TextField("ch/32 or auxin/07", text: stripText).frame(width: 140)
+                }
+            }
+            talkbackNote
+            Divider().padding(.vertical, 2)
+            Text("Phone mixer").font(Theme.Font.label).foregroundStyle(Theme.Palette.text2)
+            Toggle("Allow Main LR control (mixer.allowMain). Phones must still hold to arm it.", isOn: $draft.mixer.allowMain)
+            Toggle("Phones get full mixer control (aux, buses, DCA faders, mute groups)", isOn: phonesFullMixer)
+            HStack(spacing: Theme.Space.xs) {
+                devicesRow("Critical mute groups") {
+                    TextField("e.g. 1, 4", text: $criticalText).frame(width: 120)
+                        .onChange(of: criticalText) { _, v in draft.mixer.criticalMuteGroups = Self.parseGroups(v) }
+                }
+                Text("Engage only with a 1 s hold on phones. Release is a single tap.")
+                    .font(Theme.Font.footnote).foregroundStyle(Theme.Palette.text3)
+            }
+        }
+        .onAppear {
+            guard !loaded else { return }
+            loaded = true
+            criticalText = draft.mixer.validCriticalMuteGroups.map(String.init).joined(separator: ", ")
+        }
+    }
+
+    @ViewBuilder private var talkbackNote: some View {
+        if !draft.talkbackEnabled {
+            note("Talkback is off. Booth Brain never mutes, locks or writes any channel for talkback.", Theme.Palette.text3)
+        } else if draft.talkbackStripSetting == nil {
+            note("Talkback stays off until a strip is set.", Theme.Palette.warning)
+        } else if !stripValid {
+            note("Not a valid strip. While it is set, every input and aux write is refused.", Theme.Palette.warning)
+        } else {
+            note("On Apply, Booth Brain locks \(draft.talkbackStripSetting ?? "") and mutes it at start, on reconnect and at shutdown.",
+                 Theme.Palette.text2)
+        }
+    }
+
+    private func note(_ text: String, _ color: Color) -> some View {
+        Text(text).font(Theme.Font.footnote).foregroundStyle(color)
+    }
+
+    /// "1, 4" -> [1, 4]. Anything outside 1-6 is dropped.
+    static func parseGroups(_ text: String) -> [Int] {
+        let nums = text.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }.filter { (1...6).contains($0) }
+        return Array(Set(nums)).sorted()
     }
 }

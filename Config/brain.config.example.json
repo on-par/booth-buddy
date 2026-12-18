@@ -31,7 +31,8 @@
       }
     ],
     "mode": "live",
-    "allowMain": false
+    "allowMain": false,
+    "criticalMuteGroups": []
   },
   "talkback": {
     "enabled": true,

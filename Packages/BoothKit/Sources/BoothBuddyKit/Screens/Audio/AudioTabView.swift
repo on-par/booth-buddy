@@ -1,11 +1,147 @@
-// Audio tab: Listen In source (submix pills, output route), M32R channels (meter, S solo, mute; no faders on the
-// iPhone), inline scribble-strip rename, the locked talkback strip as the last row, then the Talkback card.
-// Refresh Names (toolbar or pull to refresh) re-reads every name from the console; it only reads.
+// Audio tab. Header: eyebrow (service label, connection dot), large title, icon-only Refresh Names. Under it the
+// Quick | Mixer toggle (persisted per phone) and the Main LR pill.
+// Quick: Listen In source, the configured channels (meter, S solo, mute with a confirm), inline rename, the locked
+// talkback strip (only while talkback is on), then the Talkback card.
+// Mixer: banked strips (see MixerSurface.swift). Portrait pages four strips with the comms dock above the tab bar;
+// landscape shows all eight with a compact top row and its own compact tab row and dock.
+// Switching surfaces, banks or pages never changes solo, Listen In or talkback. Refresh Names only reads.
 import SwiftUI
 import BoothDesign
 import BoothProtocol
 
 struct AudioTabView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.verticalSizeClass) private var vSize
+
+    private var landscape: Bool { vSize == .compact }
+    private var landscapeMixer: Bool { landscape && model.audioSurface == .mixer }
+
+    var body: some View {
+        Group {
+            if landscapeMixer {
+                LandscapeMixerView()
+            } else {
+                VStack(spacing: 0) {
+                    AudioHeader()
+                    SurfaceRow()
+                    if model.audioSurface == .quick {
+                        QuickAudioList()
+                    } else {
+                        PortraitMixerView()
+                    }
+                }
+                .frame(maxHeight: .infinity, alignment: .top)
+            }
+        }
+        .boothCanvas()
+        .toolbar(.hidden, for: .navigationBar)
+        .toolbar(landscapeMixer ? .hidden : .visible, for: .tabBar)
+        .onAppear { sync() }
+        .onDisappear {
+            model.setMixerVisible(false)
+            model.audioLandscapeMixer = false
+        }
+        .onChange(of: landscapeMixer) { _, _ in sync() }
+        .onChange(of: model.audioSurface) { _, _ in sync() }
+    }
+
+    private func sync() {
+        model.audioLandscapeMixer = landscapeMixer
+        model.setMixerVisible(model.audioSurface == .mixer)
+    }
+}
+
+// MARK: Header
+
+/// Eyebrow (service label + connection dot), large "Audio" title, icon-only Refresh Names (44 x 44).
+private struct AudioHeader: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                StatusDot(dotColor)
+                Text(eyebrow).font(Theme.Font.label).kerning(1.0).foregroundStyle(Theme.Palette.text3).lineLimit(1)
+            }
+            HStack(alignment: .center) {
+                Text("Audio").font(Theme.Font.largeTitle).foregroundStyle(Theme.Palette.text)
+                Spacer(minLength: Theme.Space.xs)
+                RefreshNamesButton()
+            }
+        }
+        .padding(.horizontal, Theme.Space.gutter)
+        .padding(.top, Theme.Space.xs)
+    }
+
+    private var eyebrow: String {
+        let label = model.snapshot.pco.serviceLabel.trimmingCharacters(in: .whitespaces)
+        return (label.isEmpty ? model.brainName : label).uppercased()
+    }
+
+    private var dotColor: Color {
+        if !model.isConnected { return Theme.Palette.text3 }
+        return model.mixerOnline ? Theme.Palette.ready : Theme.Palette.warning
+    }
+}
+
+/// Icon-only arrow.clockwise in a 44 x 44 hit area. Reads names from the console; never writes.
+struct RefreshNamesButton: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Button { model.refreshNames() } label: {
+            ZStack {
+                if model.namesRefresh == .refreshing {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "arrow.clockwise").font(.system(size: 17, weight: .semibold))
+                }
+            }
+            .foregroundStyle(Theme.Palette.accent)
+            .frame(width: Theme.Size.minTouch, height: Theme.Size.minTouch)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!model.mixerOnline || !model.isConnected || model.namesRefresh == .refreshing)
+        .accessibilityLabel("Refresh Names")
+    }
+}
+
+/// Quick | Mixer (left) and the Main LR pill (right), then the names status line when there is one.
+private struct SurfaceRow: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: Theme.Space.xs) {
+                SurfacePicker().frame(maxWidth: 190)
+                Spacer(minLength: Theme.Space.xs)
+                MainLRPill()
+            }
+            if model.namesRefresh != .idle || !model.mixerOnline { NamesStatus() }
+        }
+        .padding(.horizontal, Theme.Space.gutter)
+        .padding(.vertical, Theme.Space.xxs)
+    }
+}
+
+struct SurfacePicker: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var m = model
+        Picker("Audio view", selection: $m.audioSurface) {
+            Text("Quick").tag(AudioSurface.quick)
+            Text("Mixer").tag(AudioSurface.mixer)
+        }
+        .pickerStyle(.segmented)
+        .frame(minHeight: 32)
+    }
+}
+
+// MARK: Quick
+
+private struct QuickAudioList: View {
     @Environment(AppModel.self) private var model
     @State private var renaming: Int?
     @State private var pendingMute: MixerChannel?
@@ -34,21 +170,7 @@ struct AudioTabView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .boothCanvas()
         .refreshable { await model.refreshNamesNow() }
-        .boothNavBar("Audio")
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Button { customizing = true } label: { Image(systemName: "rectangle.grid.2x2") }
-                    .accessibilityLabel("Customize live strips")
-                    .disabled(!model.isConnected)
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { model.refreshNames() } label: { Label("Refresh Names", systemImage: "arrow.clockwise") }
-                    .labelStyle(.titleAndIcon)
-                    .disabled(!model.mixerOnline || !model.isConnected || model.namesRefresh == .refreshing)
-            }
-        }
         .confirmationDialog(pendingMute.map { "Mute \($0.name)?" } ?? "Mute mic?",
                             isPresented: Binding(get: { pendingMute != nil }, set: { if !$0 { pendingMute = nil } }),
                             titleVisibility: .visible) {
@@ -68,19 +190,152 @@ struct AudioTabView: View {
         return HStack(spacing: Theme.Space.xs) {
             Text("M32R CHANNELS").font(Theme.Font.label).kerning(1.0).foregroundStyle(Theme.Palette.text3)
             Spacer(minLength: Theme.Space.xs)
-            NamesStatus()
-            if model.namesRefresh == .idle || model.namesRefresh == .refreshing {
-                Text("\(channels.count - muted) open · \(muted) muted")
-                    .font(Theme.Font.footnote).foregroundStyle(Theme.Palette.text3)
+            Text("\(channels.count - muted) open · \(muted) muted")
+                .font(Theme.Font.footnote).foregroundStyle(Theme.Palette.text3)
+            Button { customizing = true } label: {
+                Image(systemName: "rectangle.grid.2x2")
+                    .frame(width: Theme.Size.minTouch, height: Theme.Size.minTouch)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.Palette.accent)
+            .accessibilityLabel("Customize live strips")
+            .disabled(!model.isConnected)
         }
         .textCase(nil)
-        .padding(.vertical, 4)
+    }
+}
+
+// MARK: Mixer (portrait)
+
+private struct PortraitMixerView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(spacing: 6) {
+            MixerBankBar()
+            if showViewOnly { viewOnlyNote }
+            Group {
+                if model.mixerBank == .muteGroups {
+                    MuteGroupGrid(columns: 2)
+                } else {
+                    // The strips take whatever height is left; short screens switch to the dense strip.
+                    GeometryReader { g in MixerBankPager(height: g.size.height) }
+                }
+            }
+            .frame(maxHeight: .infinity)
+            .opacity(model.mixerLive ? 1 : 0.45)
+            .allowsHitTesting(model.mixerLive)
+        }
+        .padding(.top, 2)
+        .padding(.bottom, 4)
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    /// Some strips in this bank are read-only for this phone (no mixer.full), while the console is reachable.
+    private var showViewOnly: Bool {
+        let bank = model.mixerBank
+        guard model.mixerLive, !model.mixerFullControl, bank != .muteGroups else { return false }
+        return bank.indices.contains { i in
+            let s = model.mixerStrip(bank.kind, i)
+            return !model.isLockedTalkback(s) && !model.canFader(s)
+        }
+    }
+
+    private var viewOnlyNote: some View {
+        Text("View only on this phone. Full mixer control is set in BoothBrain Devices on Mac.")
+            .font(Theme.Font.footnote).foregroundStyle(Theme.Palette.text3)
+            .lineLimit(2).minimumScaleFactor(0.8)
+            .padding(.horizontal, Theme.Space.gutter)
+    }
+}
+
+// MARK: Mixer (landscape)
+
+/// Compact top row (title, Quick | Mixer, bank pills, Main LR pill with mini meter, Refresh Names), all eight strips,
+/// then a compact bottom row: the four tabs on the left, the slim dock (Clear Solo, Listen In, Hold to Talk) right.
+private struct LandscapeMixerView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: Theme.Space.xs) {
+                Text("Audio").font(Theme.Font.title).foregroundStyle(Theme.Palette.text)
+                SurfacePicker().frame(width: 150)
+                MixerBankBar(compact: true)
+                MainLRPill(showMeter: true)
+                RefreshNamesButton()
+            }
+            .frame(height: Theme.Size.minTouch)
+            Group {
+                if model.mixerBank == .muteGroups {
+                    MuteGroupGrid(columns: 3)
+                } else {
+                    MixerBankRow()
+                }
+            }
+            .frame(maxHeight: .infinity)
+            .opacity(model.mixerLive ? 1 : 0.45)
+            .allowsHitTesting(model.mixerLive)
+            LandscapeBottomRow()
+        }
+        .padding(.horizontal, Theme.Space.xs)
+        .padding(.top, 4)
+    }
+}
+
+/// Tab items (left) and the slim comms dock (right) in one 44 pt row.
+private struct LandscapeBottomRow: View {
+    @Environment(AppModel.self) private var model
+
+    private static let tabs: [(BoothTab, String, String)] = [
+        (.live, "Live", "dot.radiowaves.left.and.right"), (.audio, "Audio", "slider.vertical.3"),
+        (.room, "Room", "lightbulb"), (.booth, "Booth", "person.2"),
+    ]
+
+    var body: some View {
+        HStack(spacing: Theme.Space.xs) {
+            ForEach(Self.tabs, id: \.0) { tab, title, icon in
+                let selected = model.selectedTab == tab
+                Button { model.selectedTab = tab } label: {
+                    VStack(spacing: 1) {
+                        Image(systemName: icon).font(.system(size: 15, weight: .semibold))
+                        Text(title).font(Theme.Font.caption)
+                    }
+                    .foregroundStyle(selected ? Theme.Palette.accent : Theme.Palette.text3)
+                    .frame(width: 56, height: Theme.Size.minTouch)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(title)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+            Spacer(minLength: Theme.Space.xs)
+            if !model.solos.isEmpty {
+                Button { model.clearSolo() } label: {
+                    Label("Clear Solo", systemImage: "headphones")
+                        .font(Theme.Font.footnote.weight(.bold))
+                        .foregroundStyle(ClearSoloBar.ink)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 36)
+                        .background(Theme.Palette.warning, in: Capsule())
+                        .frame(minHeight: Theme.Size.minTouch)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!model.isConnected)
+                .accessibilityHint("Turns every console solo off")
+            }
+            ListenPill().frame(minWidth: 130, maxWidth: 190).frame(height: 40)
+            TalkPill().frame(minWidth: 120, maxWidth: 170).frame(height: 40)
+        }
+        .frame(height: Theme.Size.minTouch)
+        .animation(.easeInOut(duration: 0.2), value: model.solos.isEmpty)
     }
 }
 
 /// "Refreshing…", "Names synced HH:MM:SS" (green for 5 s, then text-3) or the amber failure line.
-private struct NamesStatus: View {
+struct NamesStatus: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -286,7 +541,8 @@ private struct ChannelRow: View {
 }
 
 /// Inline rename: 1-12 printable ASCII characters, written to the console and read back before it closes.
-private struct RenameEditor: View {
+/// Also used by the Mixer surface's rename sheet (long-press a channel's scribble name).
+struct RenameEditor: View {
     @Environment(AppModel.self) private var model
     let channel: MixerChannel
     let done: () -> Void

@@ -2,6 +2,11 @@
 // X32WritePolicy with read-back. The talkback strip is read-only here; only the talkback gate writes it.
 // Also: solo switches (read into mixer.state, written through checkSolo), scribble-strip names (paced refresh and
 // rename through checkName, read back), DCAs and the Live-tab strip list in mixer.state.
+// Talkback is opt-in: with talkback off (no strip) there is no gate on the console at all (NullConsoleGate), nothing
+// is locked, and this service never writes a strip for talkback.
+// Focus: phones tell the Brain which strips they show (mixer.subscribe focus). Those, the Live strips and the mute
+// groups are re-read first and on a short paced cycle; the cycle pauses while the talkback strip is open so the
+// talkback gate's own queries are never queued behind it.
 import Foundation
 
 public final class X32MixerService: MixerService, DebugRouteProvider, @unchecked Sendable {
@@ -28,6 +33,11 @@ public final class X32MixerService: MixerService, DebugRouteProvider, @unchecked
     static let syncBatchGapMs = 50
     static let touchGapMs: Int64 = 50
     static let meterSilenceMs: Int64 = 3000
+    /// Focus re-read: every focusCycleTicks meter ticks (100 ms each), at most focusBatch addresses per cycle.
+    static let focusCycleTicks = 20
+    static let focusBatch = 24
+    /// A client's focus is dropped when it has not been renewed for this long (or when the client disconnects).
+    static let focusTTLMs: Int64 = 120_000
     private static let kindOrder: [StripKind] = [.ch, .auxin, .bus, .dca, .main, .mutegroup]
 
     private let client: X32Client
@@ -72,12 +82,17 @@ public final class X32MixerService: MixerService, DebugRouteProvider, @unchecked
     private var solos: Set<Int> = []
     private var soloKnown = false
     private var liveStrips: [String]?
+    /// Client id -> focused strips and when they were set (mixer.subscribe focus).
+    private var focus: [String: (keys: [Key], atMono: Int64)] = [:]
+    private var focusCursor = 0
+    private var tickCount = 0
 
     public init(host: String, port: UInt16, config: BrainConfig, simulated: Bool) {
         self.host = host
         self.port = port
         self.simulated = simulated
-        let prefix = config.talkback.stripPrefix
+        // nil when talkback is off: no strip is locked and no talkback gate is built.
+        let prefix = config.talkbackStripPrefix
         let pol = X32WritePolicy(talkbackStrip: prefix, allowMain: config.mixer.allowMain)
         policy = pol
         let tb = pol.talkback.map { Key(kind: $0.0, index: $0.1) }
@@ -121,7 +136,12 @@ public final class X32MixerService: MixerService, DebugRouteProvider, @unchecked
 
         let cl = X32Client(host: host, port: port)
         client = cl
-        gate = X32TalkbackGate(stripPrefix: prefix, client: cl)
+        if let prefix {
+            gate = X32TalkbackGate(stripPrefix: prefix, client: cl)
+        } else {
+            gate = NullConsoleGate()
+            Log("X32Mixer").info("talkback off: no talkback strip locked or written")
+        }
     }
 
     // MARK: Addresses
@@ -404,6 +424,78 @@ public final class X32MixerService: MixerService, DebugRouteProvider, @unchecked
         return out.isEmpty ? nil : out
     }
 
+    // MARK: Focus
+
+    /// The strips a client shows. Unknown or malformed ids are dropped (logged). Empty clears the client's focus.
+    public func setFocus(clientId: String, strips ids: [String]) {
+        var keys: [Key] = []
+        for raw in ids.prefix(64) {
+            guard let k = Self.parseKey(raw) else {
+                log.debug("focus id dropped reason=malformed length=\(raw.count)")
+                continue
+            }
+            if !keys.contains(k) { keys.append(k) }
+        }
+        q.async { [self] in
+            if keys.isEmpty { focus[clientId] = nil } else { focus[clientId] = (keys, MonotonicClock.nowMs()) }
+            // New strips on screen: read them now (one paced batch), not at the next cycle.
+            if !keys.isEmpty, client.isOnline, started { pollFocus(limit: Self.focusBatch, onlyKeys: keys) }
+        }
+    }
+
+    public func clientGone(_ clientId: String) {
+        q.async { [self] in focus[clientId] = nil }
+    }
+
+    /// "ch/9", "auxin/01", "bus/12", "dca/3", "mutegroup/1", "main/1" -> Key, or nil.
+    private static func parseKey(_ raw: String) -> Key? {
+        let parts = raw.lowercased().split(separator: "/").map(String.init)
+        guard parts.count == 2, let kind = StripKind(rawValue: parts[0]), let n = Int(parts[1]),
+              X32WritePolicy.ranges[kind]?.contains(n) == true else { return nil }
+        return Key(kind: kind, index: n)
+    }
+
+    /// On / fader read addresses for the focused strips, Live strips and every mute group (q). The talkback strip's
+    /// mix/on is never included: the gate reads it itself.
+    private func focusAddresses(onlyKeys: [Key]? = nil) -> [String] {
+        let now = MonotonicClock.nowMs()
+        focus = focus.filter { now - $0.value.atMono < Self.focusTTLMs }
+        var ks: [Key] = []
+        if let onlyKeys { ks = onlyKeys } else {
+            for (_, f) in focus.sorted(by: { $0.key < $1.key }) { ks += f.keys }
+            ks += (liveStrips ?? []).compactMap(Self.parseKey)
+            ks += (1...6).map { Key(kind: .mutegroup, index: $0) }
+        }
+        var seen = Set<String>()
+        var out: [String] = []
+        for k in ks {
+            let a = Self.readAddresses(k)
+            var list: [String] = []
+            if !policy.isTalkback(k.kind, k.index) { list.append(a.on) }
+            if let f = a.fader { list.append(f) }
+            for x in list where seen.insert(x).inserted { out.append(x) }
+        }
+        return out
+    }
+
+    /// Re-reads up to `limit` focus addresses, round robin. Skipped while the talkback strip is open (q).
+    private func pollFocus(limit: Int, onlyKeys: [Key]? = nil) {
+        guard client.isOnline else { return }
+        if gate.isStripOpenCached == true {
+            log.debug("focus poll skipped reason=talkback_open")
+            return
+        }
+        let addrs = focusAddresses(onlyKeys: onlyKeys)
+        guard !addrs.isEmpty else { return }
+        let n = min(limit, addrs.count)
+        if onlyKeys != nil {
+            for a in addrs.prefix(n) { client.sendQuery(a) }
+            return
+        }
+        for i in 0..<n { client.sendQuery(addrs[(focusCursor + i) % addrs.count]) }
+        focusCursor = (focusCursor + n) % max(1, addrs.count)
+    }
+
     /// Ids exactly as the service keeps them (for persistence).
     public static func liveStripsForConfig(_ ids: [String]?, talkback: (StripKind, Int)?) -> [String]? {
         normalizeLiveStrips(ids, talkback: talkback.map { Key(kind: $0.0, index: $0.1) })
@@ -577,7 +669,11 @@ public final class X32MixerService: MixerService, DebugRouteProvider, @unchecked
 
     private func syncRound(generation: Int, attempt: Int) {
         guard started, generation == syncGeneration else { return }
-        var missing = syncAddresses.filter { !synced.contains($0) }
+        // Focused strips (what phones show), Live strips and mute groups first.
+        let first = focusAddresses()
+        let firstSet = Set(first)
+        var missing = first.filter { !synced.contains($0) }
+            + syncAddresses.filter { !synced.contains($0) && !firstSet.contains($0) }
         if !groupChecked { missing += groupAddresses.filter { groupValues[$0] == nil } }
         if missing.isEmpty { return }
         if attempt >= 6 { log.warn("sync incomplete missing=\(missing.count)"); return }
@@ -621,7 +717,8 @@ public final class X32MixerService: MixerService, DebugRouteProvider, @unchecked
     private func apply(_ msg: OSCMessage) {
         switch msg.address {
         case "/meters/1":
-            if case .blob(let d)? = msg.arguments.first, let m = Self.parseBlob(d, max: 32) {
+            // Inputs 1-32, then aux in 1-8. UNVERIFIED on a console: aux in at values 33-40 of /meters/1.
+            if case .blob(let d)? = msg.arguments.first, let m = Self.parseBlob(d, max: 40) {
                 latestMeters = m
                 lastMeterMono = MonotonicClock.nowMs()
             }
@@ -720,8 +817,12 @@ public final class X32MixerService: MixerService, DebugRouteProvider, @unchecked
         }
         if online, metersFresh || levelsFresh {
             let (bus, main) = levelsFresh ? Self.splitLevels(latestLevels ?? []) : ([], [])
-            hub?.publish(levels: MixerLevels(ch: metersFresh ? latestMeters ?? [] : [], bus: bus, main: main))
+            let m = metersFresh ? latestMeters ?? [] : []
+            let aux: [Double]? = m.count >= 40 ? Array(m[32..<40]) : nil
+            hub?.publish(levels: MixerLevels(ch: Array(m.prefix(32)), bus: bus, main: main, aux: aux))
         }
+        tickCount += 1
+        if online, started, tickCount % Self.focusCycleTicks == 0 { pollFocus(limit: Self.focusBatch) }
         updateHealth()
     }
 

@@ -86,6 +86,7 @@ public enum MessageCodec {
         case .mixerRename(let p): return enc(t, id, p)
         case .mixerSetLiveStrips(let p): return enc(t, id, p)
         case .lightingSetPinned(let p): return enc(t, id, p)
+        case .mixerArmMain(let p): return enc(t, id, p)
         case .ppClearStageMessage, .pcoTakeControl, .lightingNext, .listenStop, .flightList, .unknown,
              .lightingPrevious, .pttKill, .mixerClearSolo, .mixerRefreshNames:
             return enc(t, id, Empty())
@@ -138,6 +139,7 @@ public enum MessageCodec {
         case "mixer.rename": m = .mixerRename(try dec(MixerRename.self, data, t))
         case "mixer.setLiveStrips": m = .mixerSetLiveStrips(try dec(MixerLiveStrips.self, data, t))
         case "lighting.setPinned": m = .lightingSetPinned(try dec(LightingSetPinned.self, data, t))
+        case "mixer.armMain": m = .mixerArmMain(try dec(MixerArmMain.self, data, t))
         default: m = .unknown(t)
         }
         return ClientEnvelope(id: head.id, message: m)

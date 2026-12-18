@@ -274,10 +274,20 @@ public struct ClientConfig: Codable, Equatable, Sendable {
     public var hbIntervalMs: Int
     public var hbTimeoutMs: Int
     public var talkbackArmed: Bool
+    // Added after v1 (optional)
+    /// false = talkback is off on the Brain (opt-in, no strip set): phones show Hold to Talk as not set up.
+    /// nil = a Brain that predates opt-in talkback (treat as on).
+    public var talkbackEnabled: Bool?
+    /// mixer.allowMain on the Brain. nil / false = Main LR is read-only everywhere.
+    public var allowMain: Bool?
+    /// Mute groups (1-6) that engage only after a 1 s hold on phones. nil = none.
+    public var criticalMuteGroups: [Int]?
     public init(talkTargets: [TalkTarget] = [], listenMixes: [ListenMix] = [], pttMaxSec: Int = 30,
-                hbIntervalMs: Int = 250, hbTimeoutMs: Int = 750, talkbackArmed: Bool = false) {
+                hbIntervalMs: Int = 250, hbTimeoutMs: Int = 750, talkbackArmed: Bool = false,
+                talkbackEnabled: Bool? = nil, allowMain: Bool? = nil, criticalMuteGroups: [Int]? = nil) {
         self.talkTargets = talkTargets; self.listenMixes = listenMixes; self.pttMaxSec = pttMaxSec
         self.hbIntervalMs = hbIntervalMs; self.hbTimeoutMs = hbTimeoutMs; self.talkbackArmed = talkbackArmed
+        self.talkbackEnabled = talkbackEnabled; self.allowMain = allowMain; self.criticalMuteGroups = criticalMuteGroups
     }
 }
 

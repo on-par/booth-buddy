@@ -4,6 +4,8 @@
 // Two narrow, typed exceptions have their own checks, so check() itself stays unchanged:
 //   checkName: /ch/NN/config/name with a 1-12 printable-ASCII value (input channels only, never the talkback strip);
 //   checkSolo: /-stat/solosw/NN (01-80, never the talkback strip's switch) and /-stat/clear/solo.
+// Talkback is opt-in: with no talkback strip (talkbackStrip nil = talkback off) no strip is locked, and every other
+// rule above stays exactly the same. With a strip set, an unparseable one still fails closed.
 import Foundation
 
 public struct X32WritePolicy: Sendable {
@@ -29,25 +31,32 @@ public struct X32WritePolicy: Sendable {
     /// then every ch and auxin write is denied (fail closed).
     public let talkback: (StripKind, Int)?
     private let talkbackPrefixValid: Bool
+    /// False when talkback is off (no strip configured): nothing is locked for talkback.
+    public let talkbackEnabled: Bool
     public let allowMain: Bool
     private let allowed: Set<String>
 
-    public init(talkbackStrip: String, allowMain: Bool) {
-        let parts = talkbackStrip.lowercased().split(separator: "/").map(String.init)
+    /// - Parameter talkbackStrip: the talkback strip prefix ("/ch/32", "auxin/07"), or nil when talkback is off.
+    public init(talkbackStrip: String?, allowMain: Bool) {
         var tb: (StripKind, Int)?
-        // An index outside the console's range (e.g. "ch/33", "auxin/0") counts as unparseable: fail closed.
-        if parts.count == 2, let k = StripKind(rawValue: parts[0]), k == .ch || k == .auxin, let n = Int(parts[1]),
-           Self.ranges[k]?.contains(n) == true { tb = (k, n) }
-        if tb == nil { Log("X32Policy").warn("talkback strip unparseable; every ch and auxin write is refused") }
+        let enabled = talkbackStrip != nil
+        if let talkbackStrip {
+            let parts = talkbackStrip.lowercased().split(separator: "/").map(String.init)
+            // An index outside the console's range (e.g. "ch/33", "auxin/0") counts as unparseable: fail closed.
+            if parts.count == 2, let k = StripKind(rawValue: parts[0]), k == .ch || k == .auxin, let n = Int(parts[1]),
+               Self.ranges[k]?.contains(n) == true { tb = (k, n) }
+            if tb == nil { Log("X32Policy").warn("talkback strip unparseable; every ch and auxin write is refused") }
+        }
         talkback = tb
-        talkbackPrefixValid = tb != nil
+        talkbackEnabled = enabled
+        talkbackPrefixValid = tb != nil || !enabled
         self.allowMain = allowMain
         var set = Set<String>()
         for (kind, range) in Self.ranges {
             if kind == .main && !allowMain { continue }
             for i in range {
                 if let t = tb, t.0 == kind, t.1 == i { continue }
-                if tb == nil, kind == .ch || kind == .auxin { continue }
+                if tb == nil, enabled, kind == .ch || kind == .auxin { continue }
                 for leaf in [Leaf.on, .fader] { if let a = Self.address(kind, i, leaf) { set.insert(a) } }
             }
         }
@@ -69,6 +78,7 @@ public struct X32WritePolicy: Sendable {
     }
 
     public func isTalkback(_ kind: StripKind, _ index: Int) -> Bool {
+        guard talkbackEnabled else { return false }
         guard let t = talkback else { return kind == .ch || kind == .auxin }
         return t.0 == kind && t.1 == index
     }

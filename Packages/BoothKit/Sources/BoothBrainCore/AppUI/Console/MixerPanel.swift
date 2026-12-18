@@ -183,7 +183,10 @@ public struct MixerPanel: View {
         case .ch: return l.ch.indices.contains(s.index - 1) ? l.ch[s.index - 1] : 0
         case .bus: return l.bus.indices.contains(s.index - 1) ? l.bus[s.index - 1] : 0
         case .main: return l.main.max() ?? 0
-        case .auxin, .dca, .mutegroup: return nil
+        case .auxin:
+            guard let aux = l.aux else { return nil }
+            return aux.indices.contains(s.index - 1) ? aux[s.index - 1] : 0
+        case .dca, .mutegroup: return nil
         }
     }
 
@@ -221,12 +224,17 @@ public struct MixerPanel: View {
         if ack.code == AckCode.confirmRequired.rawValue { pendingMain = cmd }
     }
 
+    /// The confirm also arms Main LR for this console session (the Brain requires mixer.armMain), then writes.
     private func confirmMain(_ cmd: SetStrip) {
         pendingMain = nil
-        var c = cmd
-        c.confirmed = true
-        c.atMs = store.brainNowMs()
-        Task { await store.perform(.mixerSetStrip(c)) }
+        Task {
+            let arm = await store.perform(.mixerArmMain(MixerArmMain(armed: true)))
+            guard arm.ok else { return }
+            var c = cmd
+            c.confirmed = true
+            c.atMs = store.brainNowMs()
+            await store.perform(.mixerSetStrip(c))
+        }
     }
 }
 

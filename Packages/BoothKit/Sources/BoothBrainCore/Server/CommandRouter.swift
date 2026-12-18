@@ -21,8 +21,11 @@ public struct CommandPolicy: Sendable {
     public var allowMain: Bool
     public var atemArmed: Bool
     /// The talkback strip as (kind, index), e.g. (.ch, 32). Never writable outside TalkbackGuard.
+    /// nil when talkback is off (opt-in) or the strip cannot be parsed (the console policy then fails closed).
     public var talkbackStrip: (StripKind, Int)?
     public var micChannels: Set<Int>
+    /// False when talkback is off (talkback.enabled false or no strip): presses are refused talkback_disabled.
+    public var talkbackActive: Bool
 
     public init(config: BrainConfig) {
         var perms = ["producer": Self.producerDefault, "console": Self.allGroups]
@@ -31,7 +34,8 @@ public struct CommandPolicy: Sendable {
         allowMain = config.mixer.allowMain
         atemArmed = config.atemMode == .sim || config.atem.controlArmed
         micChannels = Set(config.mixer.channels.map(\.ch))
-        talkbackStrip = Self.parseStrip(config.talkback.stripPrefix)
+        talkbackActive = config.talkbackActive
+        talkbackStrip = config.talkbackStripPrefix.flatMap(Self.parseStrip)
     }
 
     /// "/ch/32" -> (.ch, 32), "/auxin/07" -> (.auxin, 7).
@@ -75,6 +79,8 @@ public final class CommandRouter: @unchecked Sendable {
     private var recentKeys: [String: Int64] = [:]
     private var recentIds: [String: Int64] = [:]
     private var pendingTouch: [String: (SetStrip, String?)] = [:]
+    /// Main LR arm per client id: last arm or Main LR write (monotonic ms). Expires after MixerArmMain.idleTimeoutMs.
+    private var mainArmed: [String: Int64] = [:]
 
     public init(hub: Hub, services: BrainServices, policy: CommandPolicy,
                 persist: @escaping (@escaping @Sendable (inout BrainConfig) -> Void) -> Void = { _ in
@@ -190,6 +196,25 @@ public final class CommandRouter: @unchecked Sendable {
                 }
                 spec.needsConfirm = true; spec.confirmed = c.confirmed; spec.guarded = true
                 spec.flight = (.mixer, "Main \(c.muted.map { $0 ? "muted" : "unmuted" } ?? "fader")")
+                // Per-session arm (mixer.armMain), checked after permission and confirm so those answer first.
+                guard permitted(spec, peer, m, id) else { return nil }
+                guard c.confirmed == true else {
+                    refuse(id, peer, m, .confirmRequired, "Confirm required")
+                    return nil
+                }
+                guard touchMainArm(peer.clientId) else {
+                    refuse(id, peer, m, .notArmed, "Arm Main LR first")
+                    return nil
+                }
+                if c.touch == true {
+                    // Armed Main LR fader drag: same latest-wins path as other strips, still fresh-checked.
+                    guard CommandPolicy.isFresh(c.atMs) else {
+                        refuse(id, peer, m, .staleCommand, "Command too old; not sent")
+                        return nil
+                    }
+                    coalesceTouch(c, id: id, peer: peer)
+                    return nil
+                }
             }
             if c.touch == true && c.kind != .main {
                 // Fader drag: latest wins per strip, never queued behind itself.
@@ -204,6 +229,22 @@ public final class CommandRouter: @unchecked Sendable {
             spec.op = { try await s.mixer.setStrip(c) }
         case .mixerSubscribe(let c):
             hub.setLevelsSubscription(clientId: peer.clientId, on: c.levels)
+            if let f = c.focus { s.mixer.setFocus(clientId: peer.clientId, strips: f) }
+            ack(id, peer, ok: true)
+            return nil
+        case .mixerArmMain(let c):
+            guard permitted(Spec(group: "mixer.full"), peer, m, id) else { return nil }
+            if c.armed {
+                guard policy.allowMain else {
+                    refuse(id, peer, m, .notArmed, "Main LR control is disarmed (mixer.allowMain)")
+                    return nil
+                }
+                lock.lock(); mainArmed[peer.clientId] = MonotonicClock.nowMs(); lock.unlock()
+                log.info("main armed client=\(peer.clientId.prefix(8))")
+                hub.record(FlightDraft(kind: .auto, source: .mixer, text: "Main LR armed", author: peer.name))
+            } else {
+                disarmMain(peer.clientId, reason: "client")
+            }
             ack(id, peer, ok: true)
             return nil
         case .mixerSetSolo(let c):
@@ -335,6 +376,11 @@ public final class CommandRouter: @unchecked Sendable {
         case .pttBegin(let c):
             guard permitted(Spec(group: "ptt"), peer, m, id) else { return nil }
             s.talkback.begin(clientId: peer.clientId, name: peer.name, pressId: c.pressId, targetId: c.targetId)
+            guard policy.talkbackActive else {
+                // Talkback is off: the service already sent ptt.denied (detail talkback_disabled).
+                refuse(id, peer, m, .talkbackDisabled, "Talkback is off on Booth Brain")
+                return nil
+            }
             ack(id, peer, ok: true)
             return nil
         case .pttHeartbeat(let c):
@@ -394,6 +440,35 @@ public final class CommandRouter: @unchecked Sendable {
             return nil
         }
         return spec
+    }
+
+    // MARK: Main LR arm
+
+    /// True (and refreshed) when this client armed Main LR within the idle timeout. An expired arm is removed.
+    private func touchMainArm(_ clientId: String) -> Bool {
+        let now = MonotonicClock.nowMs()
+        lock.lock()
+        guard let at = mainArmed[clientId] else { lock.unlock(); return false }
+        guard now - at < MixerArmMain.idleTimeoutMs else {
+            mainArmed[clientId] = nil
+            lock.unlock()
+            log.info("main disarmed client=\(clientId.prefix(8)) reason=idle")
+            return false
+        }
+        mainArmed[clientId] = now
+        lock.unlock()
+        return true
+    }
+
+    private func disarmMain(_ clientId: String, reason: String) {
+        lock.lock(); let was = mainArmed.removeValue(forKey: clientId) != nil; lock.unlock()
+        if was { log.info("main disarmed client=\(clientId.prefix(8)) reason=\(reason)") }
+    }
+
+    /// A session closed: its Main LR arm and mixer focus end with it.
+    public func clientDisconnected(_ clientId: String) {
+        disarmMain(clientId, reason: "disconnect")
+        services.mixer.clientGone(clientId)
     }
 
     // MARK: Helpers

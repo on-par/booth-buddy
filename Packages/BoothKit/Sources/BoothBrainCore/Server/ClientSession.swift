@@ -87,6 +87,7 @@ public final class ClientSession: @unchecked Sendable {
             log.info("session closed session=\(tag) client=\(peer.clientId.prefix(8)) reason=\(reason)")
             services.talkback.clientDisconnected(peer.clientId)   // safety first
             services.listen.removeClient(peer.clientId)
+            router.clientDisconnected(peer.clientId)
             hub.unregister(self)
         } else {
             log.debug("unauthenticated session closed session=\(tag) reason=\(reason)")

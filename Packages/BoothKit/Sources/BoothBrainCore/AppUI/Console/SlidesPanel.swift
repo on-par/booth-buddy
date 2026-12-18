@@ -16,8 +16,8 @@ public struct SlidesPanel: View {
                 Card {
                     VStack(alignment: .leading, spacing: Theme.Space.xs) {
                         SectionHeader(pp.presentationName ?? "No presentation", trailing: positionText(pp))
-                        Text(pp.current?.text ?? "—").font(Theme.Font.title).foregroundStyle(Theme.Palette.text)
-                        Text("Next: " + (pp.next?.text ?? "—")).font(Theme.Font.callout).foregroundStyle(Theme.Palette.text2).lineLimit(2)
+                        Text(pp.current?.text ?? "No slide").font(Theme.Font.title).foregroundStyle(Theme.Palette.text)
+                        Text("Next: " + (pp.next?.text ?? "none")).font(Theme.Font.callout).foregroundStyle(Theme.Palette.text2).lineLimit(2)
                         HStack {
                             Button("Previous") { Task { await store.slide(.previous) } }
                             Button("Next") { Task { await store.slide(.next) } }
@@ -60,7 +60,7 @@ public struct SlidesPanel: View {
         notice = nil
         Task {
             let ack = await store.perform(.ppTriggerIndex(PPTriggerIndex(index: index, presentationUUID: uuid)))
-            if ack.code == AckCode.staleState.rawValue { notice = "Presentation changed — check the slide list and try again" }
+            if ack.code == AckCode.staleState.rawValue { notice = "Presentation changed. Check the slide list and try again" }
         }
     }
 
@@ -149,7 +149,7 @@ public struct SlidesCompact: View {
                 Spacer()
                 if store.isSim("propresenter") { TagPill("SIM", color: Theme.Palette.accent) }
             }
-            Text(pp.current?.text ?? "—").font(Theme.Font.callout).foregroundStyle(Theme.Palette.text).lineLimit(2)
+            Text(pp.current?.text ?? "No slide").font(Theme.Font.callout).foregroundStyle(Theme.Palette.text).lineLimit(2)
             HStack {
                 Text("Slide \((pp.slideIndex ?? -1) + 1) of \(pp.slideCount ?? 0)").font(Theme.Font.caption).foregroundStyle(Theme.Palette.text2)
                 Spacer()
