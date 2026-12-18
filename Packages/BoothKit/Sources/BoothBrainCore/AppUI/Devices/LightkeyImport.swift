@@ -12,6 +12,7 @@ struct LightkeyScenesRow: View {
     @State private var preview: LightkeyCatalog?
     @State private var pasting = false
     @State private var importError: String?
+    @State private var importing = false
 
     private var pages: Int { Set(draft.lighting.cues.map { $0.page ?? draft.lighting.page }).count }
 
@@ -22,9 +23,13 @@ struct LightkeyScenesRow: View {
                 Text("\(draft.lighting.cues.count) scenes · \(pages) \(pages == 1 ? "page" : "pages")")
                     .font(Theme.Font.footnote).foregroundStyle(Theme.Palette.text)
                 Spacer()
-                Button("Import Lightkey…") { openShow() }
-                Button("Paste…") { pasting = true }
-                Button("CSV / JSON…") { openList() }
+                if importing { ProgressView().controlSize(.small) }
+                Group {
+                    Button("Import Lightkey…") { openShow() }
+                    Button("Paste…") { pasting = true }
+                    Button("CSV / JSON…") { openList() }
+                }
+                .disabled(importing)
             }
             if let importError {
                 Text(importError).font(Theme.Font.footnote).foregroundStyle(Theme.Palette.warning)
@@ -60,7 +65,17 @@ struct LightkeyScenesRow: View {
         if types.count < 2 { Log("Devices").warn("lightkey import type missing found=\(types.count)") }
         panel.allowedContentTypes = types + [.folder]
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        switch LightkeyCatalog.parseShow(at: url) {
+        importing = true
+        Task { @MainActor in
+            // Parsing a large project can take a while; keep it off the main thread.
+            let result = await Task.detached(priority: .userInitiated) { LightkeyCatalog.parseShow(at: url) }.value
+            importing = false
+            showResult(result)
+        }
+    }
+
+    private func showResult(_ result: Result<LightkeyCatalog, LightkeyCatalog.ShowError>) {
+        switch result {
         case .success(let c):
             importError = nil
             preview = c
@@ -80,25 +95,39 @@ struct LightkeyScenesRow: View {
         panel.allowedContentTypes = [.commaSeparatedText, .tabSeparatedText, .json, .plainText]
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        importing = true
+        Task { @MainActor in
+            let result = await Task.detached(priority: .userInitiated) { Self.readList(url) }.value
+            importing = false
+            switch result {
+            case .success(let c):
+                importError = nil
+                preview = c
+            case .failure(let e):
+                importError = e.message
+            }
+        }
+    }
+
+    private struct ListError: Error { let message: String }
+
+    /// Off the main thread: size check, read, and parse of a CSV / JSON / text scene list.
+    private nonisolated static func readList(_ url: URL) -> Result<LightkeyCatalog, ListError> {
         do {
             let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
             guard size <= LightkeyCatalog.maxListBytes else {
                 Log("Devices").warn("scene list refused reason=too_large bytes=\(size)")
-                importError = "That file is too large for a scene list (4 MB at most)."
-                return
+                return .failure(ListError(message: "That file is too large for a scene list (4 MB at most)."))
             }
         } catch {
             Log("Devices").warn("scene list size failed file=\(url.pathExtension) error=\(errorCode(error))")
-            importError = "Couldn't read that file."
-            return
+            return .failure(ListError(message: "Couldn't read that file."))
         }
         guard let data = FileManager.default.contents(atPath: url.path), let text = String(data: data, encoding: .utf8) else {
             Log("Devices").warn("scene list read failed file=\(url.pathExtension)")
-            importError = "Couldn't read that file as text."
-            return
+            return .failure(ListError(message: "Couldn't read that file as text."))
         }
-        importError = nil
-        preview = LightkeyCatalog.parse(text: text, source: url.lastPathComponent)
+        return .success(LightkeyCatalog.parse(text: text, source: url.lastPathComponent))
     }
 
     private func apply(_ c: LightkeyCatalog, replace: Bool) {

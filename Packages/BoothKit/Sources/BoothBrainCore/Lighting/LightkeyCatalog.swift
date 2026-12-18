@@ -191,7 +191,7 @@ public struct LightkeyCatalog: Equatable, Sendable {
 
     // MARK: .lkshow show file
 
-    public enum ShowError: Error, Equatable {
+    public enum ShowError: Error, Equatable, Sendable {
         case unreadable
         case compressed
         case noCues
@@ -323,9 +323,23 @@ public struct LightkeyCatalog: Equatable, Sendable {
         guard let root = tree as? [String: Any], root["$archiver"] != nil, let objects = root["$objects"] as? [Any],
               let top = root["$top"] as? [String: Any] else { return nil }
         func uid(_ v: Any) -> Int? { archiveUID(v) }
+        // Bounded: an object already on the current path is a cycle, and the whole flatten has a total node budget,
+        // so shared or back-referenced objects can never expand exponentially.
+        let maxNodes = 50_000
+        var nodes = 0, onPath = Set<Int>(), tripped = false
+        func trip(_ reason: String) -> Any {
+            if !tripped { tripped = true; Log("Lightkey").debug("lkshow archive flatten stopped reason=\(reason)") }
+            return NSNull()
+        }
         func resolve(_ v: Any, _ depth: Int) -> Any {
             guard depth < 32 else { return NSNull() }
-            if let i = uid(v), objects.indices.contains(i) { return resolve(objects[i], depth + 1) }
+            nodes += 1
+            guard nodes <= maxNodes else { return trip("node_limit") }
+            if let i = uid(v), objects.indices.contains(i) {
+                guard onPath.insert(i).inserted else { return trip("cycle") }
+                defer { onPath.remove(i) }
+                return resolve(objects[i], depth + 1)
+            }
             if let d = v as? [String: Any] {
                 if let keys = d["NS.keys"] as? [Any], let vals = d["NS.objects"] as? [Any] {
                     var out: [String: Any] = [:]
@@ -348,6 +362,7 @@ public struct LightkeyCatalog: Equatable, Sendable {
     /// objects or parent back-references is never expanded in full.
     struct KeyedArchive {
         let objects: [Any]
+        let top: [String: Any]
         static let maxPanels = 200
         static let maxItemsPerPanel = 500
         static let maxChildren = 5000
@@ -358,6 +373,7 @@ public struct LightkeyCatalog: Equatable, Sendable {
             guard let root = tree as? [String: Any], root["$archiver"] != nil, let objects = root["$objects"] as? [Any]
             else { return nil }
             self.objects = objects
+            self.top = root["$top"] as? [String: Any] ?? [:]
         }
 
         /// Follows a UID chain (bounded) to the stored object. "$null" and dangling UIDs are nil.
@@ -404,7 +420,9 @@ public struct LightkeyCatalog: Equatable, Sendable {
         /// archive has no livePanels (the generic readers then run); true when it does, even with no cues.
         func readLivePanels(into c: inout LightkeyCatalog) -> Bool {
             let log = Log("Lightkey")
-            let owners = objects.compactMap { $0 as? [String: Any] }.filter { $0["livePanels"] != nil }
+            // Real projects keep "livePanels" in $top; older or nested layouts keep it on an archived object.
+            var owners: [[String: Any]] = top["livePanels"] != nil ? [top] : []
+            owners += objects.compactMap { dict($0) }.filter { $0["livePanels"] != nil }
             guard !owners.isEmpty else { return false }
             var panels = 0, cueLists = 0, nodes = 0
             for owner in owners {
