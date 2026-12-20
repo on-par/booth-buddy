@@ -57,4 +57,4 @@ Every line must be `OK`. It changes nothing. It names the source of the credenti
 - **`gh release` may be denied** in Claude Code (deny rules block `gh release *` and `curl *`). Do not work around it. If the GitHub step fails, the script prints the DMG path and the exact `gh release create` command, and exits nonzero. The tag is already pushed. Someone whose `gh` is not restricted runs that command from this repo.
 - **No registered devices** on the team means Xcode cannot make a development profile, so the iPhone build signs manually with the App Store profile. If that profile expires, download it again (see Prerequisites).
 - Notarization needs network access to Apple and usually takes 1 to 5 minutes per submission (the app zip, then the DMG).
-- Never add `set -x` to the script and never paste credential values into a thread or a tracked file.
+- xcodebuild writes the `-authenticationKey*` arguments into its own logs (`build/release/ios-*` and `.xcdistributionlogs` in `$TMPDIR`). The script replaces those values with their names when it exits. Never add `set -x` to the script and never paste credential values into a thread or a tracked file.

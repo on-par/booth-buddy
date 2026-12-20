@@ -13,6 +13,7 @@ unsetopt xtrace 2>/dev/null
 
 SELF="${0:A}"
 ROOT="${SELF:h:h}"
+START_DIR="$PWD"
 cd "$ROOT" || exit 1
 
 PROJECT=BoothBuddy.xcodeproj
@@ -94,11 +95,16 @@ resolve_asc() {
 
 require_asc() {
   resolve_asc || die "App Store Connect credentials unresolved: $ASC_MISSING. Set them in the environment or in ${ASC_ENV_FILE/#$HOME/~}."
+  set_auth_args
   say "App Store Connect credentials from: ${ASC_SOURCE:-unknown}"
 }
 
-notary_auth() { NOTARY_AUTH=(--key "$ASC_KEY_PATH" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID"); }
-typeset -ga NOTARY_AUTH
+typeset -ga NOTARY_AUTH XCODE_AUTH REDACT_PATHS
+set_auth_args() {
+  NOTARY_AUTH=(--key "$ASC_KEY_PATH" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID")
+  XCODE_AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$ASC_KEY_PATH"
+              -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
+}
 
 # Replaces credential values with their NAMES, so tool output shown or kept in logs never holds them.
 redact() {
@@ -107,11 +113,31 @@ redact() {
   [[ -n "${ASC_KEY_ID:-}" ]] && s="${s//$ASC_KEY_ID/<ASC_KEY_ID>}"
   print -r -- "$s"
 }
-redact_file() {
+redact_file() {  # rewrites $1 only if it contains a credential value
   [[ -f "$1" ]] || return 0
+  local -a needles
+  [[ -n "${ASC_ISSUER_ID:-}" ]] && needles+=(-e "$ASC_ISSUER_ID")
+  [[ -n "${ASC_KEY_ID:-}" ]] && needles+=(-e "$ASC_KEY_ID")
+  (( ${#needles} )) && grep -qF "${needles[@]}" -- "$1" 2>/dev/null || return 0
   local tmp="$1.redact"
   redact < "$1" > "$tmp" && mv -f "$tmp" "$1"
 }
+# Redacts every file under each path in REDACT_PATHS, plus the .xcdistributionlogs folders xcodebuild
+# names in them (written to $TMPDIR, and they hold the -authenticationKey* arguments).
+redact_logs() {
+  local p f d
+  for p in "${REDACT_PATHS[@]}"; do
+    [[ -f "$p" ]] && for d in ${(f)"$(grep -oE '/[^ "]*\.xcdistributionlogs' "$p" 2>/dev/null | sort -u)"}; do
+      [[ -d "$d" ]] && REDACT_PATHS+=("$d")
+    done
+  done
+  for p in "${REDACT_PATHS[@]}"; do
+    if [[ -d "$p" ]]; then for f in "$p"/**/*(N.); do redact_file "$f"; done
+    else redact_file "$p"; fi
+  done
+}
+trap 'redact_logs' EXIT
+trap 'redact_logs; exit 130' INT TERM
 
 # ---------- signing identities / team ----------
 
@@ -134,20 +160,20 @@ IOS_PROFILE="${BOOTH_IOS_PROFILE:-Booth Buddy App Store}"
 # Prints "ok" if an unexpired App Store provisioning profile named $IOS_PROFILE for $IOS_BUNDLE_ID
 # is installed. Archive and export sign manually with it, so no registered device is needed.
 ios_profile_status() {
-  local dir f tmp="$OUT/.profile.plist" name appid exp
-  mkdir -p "$OUT"
+  local dir f xml name appid exp
   for dir in "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles" "$HOME/Library/MobileDevice/Provisioning Profiles"; do
     for f in "$dir"/*.mobileprovision(N); do
-      security cms -D -i "$f" > "$tmp" 2>/dev/null || continue
-      name="$(plist_get "$tmp" Name)"; appid="$(plist_get "$tmp" Entitlements:application-identifier)"
+      xml="$(security cms -D -i "$f" 2>/dev/null)" || continue
+      name="$(print -r -- "$xml" | plutil -extract Name raw -o - - 2>/dev/null)"
+      appid="$(print -r -- "$xml" | plutil -extract Entitlements.application-identifier raw -o - - 2>/dev/null)"
       [[ "$name" == "$IOS_PROFILE" && "$appid" == *".$IOS_BUNDLE_ID" ]] || continue
-      exp="$(plutil -extract ExpirationDate raw -o - "$tmp" 2>/dev/null)"
+      exp="$(print -r -- "$xml" | plutil -extract ExpirationDate raw -o - - 2>/dev/null)"
       if [[ -n "$exp" ]] && (( $(date -j -u -f '%Y-%m-%dT%H:%M:%SZ' "$exp" +%s 2>/dev/null || print 0) > $(date +%s) )); then
-        rm -f "$tmp"; print ok; return 0
+        print ok; return 0
       fi
     done
   done
-  rm -f "$tmp"; return 1
+  return 1
 }
 
 # ---------- git guards ----------
@@ -160,9 +186,10 @@ require_clean_tree() {
   fi
 }
 
-tag_exists() {  # local or on origin
+tag_exists() {  # 0 = exists locally or on origin, 1 = free, 2 = origin unreachable
   git rev-parse -q --verify "refs/tags/$1" >/dev/null && return 0
-  [[ -n "$(git ls-remote --tags origin "refs/tags/$1" 2>/dev/null)" ]]
+  local remote; remote="$(git ls-remote --tags origin "refs/tags/$1" 2>/dev/null)" || return 2
+  [[ -n "$remote" ]]
 }
 
 # ---------- doctor ----------
@@ -184,13 +211,13 @@ cmd_doctor() {
   devid="$(identity_named 'Developer ID Application: ')"
   dist="$(identity_named 'Apple Distribution: ')"
   if [[ -n "$devid" ]]; then ok "identity: $devid"; else miss "Developer ID Application identity (needed for mac)"; bad=1; fi
-  if [[ -n "$dist" ]]; then ok "identity: $dist"; else miss "Apple Distribution identity (needed for ios; Xcode can create one with the API key)"; fi
+  if [[ -n "$dist" ]]; then ok "identity: $dist"; else miss "Apple Distribution identity (needed for ios)"; bad=1; fi
   if resolve_team; then ok "team id resolved${BOOTH_TEAM_ID:+ (BOOTH_TEAM_ID)}"; else miss "team id (set BOOTH_TEAM_ID)"; bad=1; fi
 
   if resolve_asc; then
     ok "ASC credentials from: $ASC_SOURCE"
     local json n last
-    notary_auth
+    set_auth_args
     if json="$(xcrun notarytool history "${NOTARY_AUTH[@]}" --output-format json 2>/dev/null)"; then
       n="$(print -r -- "$json" | plutil -extract history raw -o - - 2>/dev/null)"
       last="$(print -r -- "$json" | plutil -extract history.0.status raw -o - - 2>/dev/null)"
@@ -202,19 +229,23 @@ cmd_doctor() {
     miss "ASC credentials: $ASC_MISSING (environment or ${ASC_ENV_FILE/#$HOME/~})"; bad=1
   fi
 
-  if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then ok "gh auth status"; else warn "gh not authenticated (only needed for mac --publish)"; fi
+  if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then ok "gh auth status"; else miss "gh auth status (run gh auth login; needed for mac --publish)"; bad=1; fi
 
-  local mv iv ib
-  mv="$(plist_get Apps/BoothBrain/Info.plist CFBundleShortVersionString)"
-  iv="$(plist_get Apps/BoothBuddy/Info.plist CFBundleShortVersionString)"
-  ib="$(plist_get Apps/BoothBuddy/Info.plist CFBundleVersion)"
-  if tag_exists "v$mv"; then warn "Booth Brain version $mv: tag v$mv already exists (bump the version before a mac release)"
-  else ok "Booth Brain version $mv (tag v$mv is free)"; fi
-  ok "Booth Buddy version $iv build $ib"
+  local mac_version ios_version ios_build
+  mac_version="$(plist_get Apps/BoothBrain/Info.plist CFBundleShortVersionString)"
+  ios_version="$(plist_get Apps/BoothBuddy/Info.plist CFBundleShortVersionString)"
+  ios_build="$(plist_get Apps/BoothBuddy/Info.plist CFBundleVersion)"
+  tag_exists "v$mac_version"
+  case $? in
+    0) warn "Booth Brain version $mac_version: tag v$mac_version already exists (bump the version before a mac release)" ;;
+    1) ok "Booth Brain version $mac_version (tag v$mac_version is free)" ;;
+    *) warn "Booth Brain version $mac_version: cannot reach origin to check tag v$mac_version" ;;
+  esac
+  ok "Booth Buddy version $ios_version build $ios_build"
   [[ -n "$(git status --porcelain)" ]] && warn "working tree is dirty (mac and ios refuse to run)"
 
   if [[ "$(ios_profile_status)" == ok ]]; then ok "provisioning profile \"$IOS_PROFILE\" ($IOS_BUNDLE_ID)"
-  else miss "provisioning profile \"$IOS_PROFILE\" for $IOS_BUNDLE_ID (needed for ios; set BOOTH_IOS_PROFILE or download it in Xcode)"; fi
+  else miss "provisioning profile \"$IOS_PROFILE\" for $IOS_BUNDLE_ID (needed for ios; set BOOTH_IOS_PROFILE or download it in Xcode)"; bad=1; fi
 
   if (( bad )); then say "doctor: something required is missing"; return 1; fi
   say "doctor: ready"
@@ -223,19 +254,20 @@ cmd_doctor() {
 # ---------- notarize helper ----------
 
 notarize() {  # $1 = file to submit
-  local file="$1" json status id
+  # Note: never name a local "status" in zsh; it is a read-only special parameter.
+  local file="$1" json err="$1.notary.err" result id
   say "notarizing ${file:t} (this waits for Apple)"
-  notary_auth
-  json="$(xcrun notarytool submit "$file" "${NOTARY_AUTH[@]}" --wait --output-format json 2>&1)"
-  status="$(print -r -- "$json" | plutil -extract status raw -o - - 2>/dev/null)"
+  json="$(xcrun notarytool submit "$file" "${NOTARY_AUTH[@]}" --wait --output-format json 2>"$err")"
+  REDACT_PATHS+=("$err"); redact_file "$err"
+  result="$(print -r -- "$json" | plutil -extract status raw -o - - 2>/dev/null)"
   id="$(print -r -- "$json" | plutil -extract id raw -o - - 2>/dev/null)"
-  if [[ "$status" != Accepted ]]; then
-    print -r -- "$json" | redact >&2
+  if [[ "$result" != Accepted ]]; then
+    { print -r -- "$json"; cat "$err"; } | redact >&2
     if [[ -n "$id" ]]; then
       say "notary log:"
       xcrun notarytool log "$id" "${NOTARY_AUTH[@]}" 2>&1 | redact | head -60 >&2
     fi
-    die "notarization of ${file:t} was not accepted (status: ${status:-unknown})"
+    die "notarization of ${file:t} was not accepted (status: ${result:-unknown})"
   fi
   say "notarization accepted (${file:t})"
 }
@@ -248,7 +280,8 @@ cmd_mac() {
     case "$1" in
       --dry-run) dry=1 ;;
       --publish) publish=1 ;;
-      --notes-file) shift; notes="${1:-}"; [[ -r "$notes" ]] || die "--notes-file: cannot read '${notes}'" ;;
+      --notes-file) shift; notes="${1:-}"; [[ -n "$notes" && "$notes" != /* ]] && notes="$START_DIR/$notes"
+                    [[ -r "$notes" ]] || die "--notes-file: cannot read '${1:-}'" ;;
       -h|--help) usage ;;
       *) die "mac: unknown option $1" ;;
     esac
@@ -263,9 +296,13 @@ cmd_mac() {
   say "Booth Brain $version$( (( dry )) && print -r -- ' (dry run: build + sign + verify only, no notarization)')"
 
   require_clean_tree "$dry"
-  if tag_exists "$tag"; then
-    (( dry )) && warn "tag $tag already exists" || die "tag $tag already exists. Bump CFBundleShortVersionString in Apps/BoothBrain/Info.plist."
-  fi
+  tag_exists "$tag"
+  case $? in
+    0) if (( dry )); then warn "tag $tag already exists"
+       else die "tag $tag already exists. Bump CFBundleShortVersionString in Apps/BoothBrain/Info.plist."; fi ;;
+    2) if (( dry )); then warn "cannot reach origin to check tag $tag"
+       else die "cannot reach origin to check whether tag $tag exists"; fi ;;
+  esac
   if (( publish )); then
     git fetch --quiet origin main || die "git fetch origin main failed"
     git merge-base --is-ancestor HEAD origin/main \
@@ -393,25 +430,24 @@ cmd_ios() {
   local run="$OUT/ios-$version-$build" archive opts export_dir
   rm -rf "$run"; mkdir -p "$run" || die "cannot create $run"
   archive="$run/BoothBuddy.xcarchive"; opts="$run/ExportOptions.plist"; export_dir="$run/export"
-  local -a auth=(-allowProvisioningUpdates -authenticationKeyPath "$ASC_KEY_PATH"
-                 -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
+  REDACT_PATHS+=("$run/archive.log" "$run/export.log" "$export_dir")
 
   say "archiving (log: ${run#$ROOT/}/archive.log)"
   xcodebuild archive -project "$PROJECT" -scheme BoothBuddy -configuration Release \
     -destination 'generic/platform=iOS' -archivePath "$archive" -derivedDataPath "$run/DerivedData" \
     DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="Apple Distribution" \
-    PROVISIONING_PROFILE_SPECIFIER="$IOS_PROFILE" "${auth[@]}" > "$run/archive.log" 2>&1
-  local rc=$?; redact_file "$run/archive.log"
+    PROVISIONING_PROFILE_SPECIFIER="$IOS_PROFILE" "${XCODE_AUTH[@]}" > "$run/archive.log" 2>&1
+  local rc=$?; redact_logs
   (( rc == 0 )) || { grep -E 'error:' "$run/archive.log" | head -20 >&2; die "xcodebuild archive failed (see ${run#$ROOT/}/archive.log)"; }
-  local av ab
-  av="$(plist_get "$archive/Info.plist" ApplicationProperties:CFBundleShortVersionString)"
-  ab="$(plist_get "$archive/Info.plist" ApplicationProperties:CFBundleVersion)"
-  [[ "$av" == "$version" && "$ab" == "$build" ]] || die "archive reports $av ($ab), expected $version ($build)"
-  ok "archive $av ($ab)"
+  local archived_version archived_build
+  archived_version="$(plist_get "$archive/Info.plist" ApplicationProperties:CFBundleShortVersionString)"
+  archived_build="$(plist_get "$archive/Info.plist" ApplicationProperties:CFBundleVersion)"
+  [[ "$archived_version" == "$version" && "$archived_build" == "$build" ]] \
+    || die "archive reports $archived_version ($archived_build), expected $version ($build)"
+  ok "archive $archived_version ($archived_build)"
 
   local dest=upload; (( archive_only )) && dest=export
-  local pb=/usr/libexec/PlistBuddy
-  $pb -c "Add :method string app-store-connect" -c "Add :destination string $dest" \
+  /usr/libexec/PlistBuddy -c "Add :method string app-store-connect" -c "Add :destination string $dest" \
       -c "Add :teamID string $TEAM_ID" -c "Add :signingStyle string manual" \
       -c "Add :signingCertificate string Apple Distribution" \
       -c "Add :provisioningProfiles dict" -c "Add :provisioningProfiles:$IOS_BUNDLE_ID string $IOS_PROFILE" \
@@ -420,9 +456,9 @@ cmd_ios() {
 
   say "exporting ($dest; log: ${run#$ROOT/}/export.log)"
   xcodebuild -exportArchive -archivePath "$archive" -exportOptionsPlist "$opts" -exportPath "$export_dir" \
-    "${auth[@]}" > "$run/export.log" 2>&1
-  rc=$?; redact_file "$run/export.log"; redact_file "$export_dir/IDEDistribution.standard.log"
-  (( rc == 0 )) || { grep -E 'error' "$run/export.log" | head -20 >&2; die "export failed (see ${run#$ROOT/}/export.log)"; }
+    "${XCODE_AUTH[@]}" > "$run/export.log" 2>&1
+  rc=$?; redact_logs
+  (( rc == 0 )) || { grep -E 'error:' "$run/export.log" | head -20 >&2; die "export failed (see ${run#$ROOT/}/export.log)"; }
 
   if (( archive_only )); then
     local ipa; ipa="$(print -r -- "$export_dir"/*.ipa(N[1]))"
