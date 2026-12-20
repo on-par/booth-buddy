@@ -30,6 +30,10 @@ Fresh-clone build check of the current commit: `scripts/fresh-clone-check.sh`
 
 Headless Remote Console check against a running Host: `boothbrain --remote-check <host> [--port 7777] [--code <6 digits>]`
 
+## Releasing
+
+Mac DMG and iPhone TestFlight releases use `scripts/release.sh` (`doctor`, `mac`, `ios`). See [RELEASING.md](RELEASING.md).
+
 ## Booth topology
 
 - **One Host per booth.** The Host is the BoothBrain app (or `boothbrain`) on the booth Mac. It alone talks to the console, ProPresenter, Planning Center, the switcher and lighting, and it alone owns Brain audio and talkback.
