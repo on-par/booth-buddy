@@ -87,6 +87,8 @@ public enum MessageCodec {
         case .mixerSetLiveStrips(let p): return enc(t, id, p)
         case .lightingSetPinned(let p): return enc(t, id, p)
         case .mixerArmMain(let p): return enc(t, id, p)
+        case .mixerInspect(let p): return enc(t, id, p)
+        case .mixerSetProcessing(let p): return enc(t, id, p)
         case .ppClearStageMessage, .pcoTakeControl, .lightingNext, .listenStop, .flightList, .unknown,
              .lightingPrevious, .pttKill, .mixerClearSolo, .mixerRefreshNames:
             return enc(t, id, Empty())
@@ -140,6 +142,8 @@ public enum MessageCodec {
         case "mixer.setLiveStrips": m = .mixerSetLiveStrips(try dec(MixerLiveStrips.self, data, t))
         case "lighting.setPinned": m = .lightingSetPinned(try dec(LightingSetPinned.self, data, t))
         case "mixer.armMain": m = .mixerArmMain(try dec(MixerArmMain.self, data, t))
+        case "mixer.inspect": m = .mixerInspect(try dec(MixerInspect.self, data, t))
+        case "mixer.setProcessing": m = .mixerSetProcessing(try dec(MixerSetProcessing.self, data, t))
         default: m = .unknown(t)
         }
         return ClientEnvelope(id: head.id, message: m)
@@ -175,6 +179,8 @@ public enum MessageCodec {
         case .mixerStrips(let p): return enc(t, id, p)
         case .mixerLevels(let p): return enc(t, id, p)
         case .devicesState(let p): return enc(t, id, p)
+        case .mixerProcessing(let p): return enc(t, id, p)
+        case .ppThumbnail(let p): return enc(t, id, p)
         case .unknown: return enc(t, id, Empty())
         }
     }
@@ -208,6 +214,8 @@ public enum MessageCodec {
         case "mixer.strips": return .mixerStrips(try dec(MixerStrips.self, data, t))
         case "mixer.levels": return .mixerLevels(try dec(MixerLevels.self, data, t))
         case "devices.state": return .devicesState(try dec(DevicesState.self, data, t))
+        case "mixer.processing": return .mixerProcessing(try dec(MixerProcessingList.self, data, t))
+        case "pp.thumbnail": return .ppThumbnail(try dec(PPThumbnail.self, data, t))
         default: return .unknown(t)
         }
     }

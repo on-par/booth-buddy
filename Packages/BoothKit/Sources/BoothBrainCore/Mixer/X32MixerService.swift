@@ -86,6 +86,16 @@ public final class X32MixerService: MixerService, DebugRouteProvider, @unchecked
     private var focus: [String: (keys: [Key], atMono: Int64)] = [:]
     private var focusCursor = 0
     private var tickCount = 0
+    /// Channel processing read so far, per strip (q).
+    private var processing: [Key: MixerProcessing] = [:]
+    private var lastProcessing: [MixerProcessing]?
+    /// Client id -> the strip its channel view shows (mixer.inspect).
+    private var inspected: [String: Key] = [:]
+    private var inspectCursor = 0
+    /// Knob turns: latest value per processing address, at most one send every touchGapMs.
+    private var procTouches: [String: Touch] = [:]
+    /// Processing address -> (strip, control, band).
+    private let procFields: [String: (Key, ProcessingControl, Int?)]
 
     public init(host: String, port: UInt16, config: BrainConfig, simulated: Bool) {
         self.host = host
@@ -127,6 +137,17 @@ public final class X32MixerService: MixerService, DebugRouteProvider, @unchecked
         }
         keys = ks
         fields = fs
+        var pf: [String: (Key, ProcessingControl, Int?)] = [:]
+        for kind in [StripKind.ch, .auxin] {
+            for i in X32WritePolicy.ranges[kind] ?? 1...1 {
+                for c in ProcessingControl.allCases {
+                    for b in (c.isBand ? X32Processing.bandRange.map { Optional($0) } : [nil]) {
+                        if let a = X32WritePolicy.processingAddress(kind, i, c, band: b) { pf[a] = (Key(kind: kind, index: i), c, b) }
+                    }
+                }
+            }
+        }
+        procFields = pf
         // Solo switches are read-only here unless written through X32WritePolicy.checkSolo.
         // UNVERIFIED on a console: /-stat/solosw/NN answers a query and echoes through /xremote.
         sync += X32Solo.range.compactMap { X32Solo.address($0) }
@@ -440,11 +461,167 @@ public final class X32MixerService: MixerService, DebugRouteProvider, @unchecked
             if keys.isEmpty { focus[clientId] = nil } else { focus[clientId] = (keys, MonotonicClock.nowMs()) }
             // New strips on screen: read them now (one paced batch), not at the next cycle.
             if !keys.isEmpty, client.isOnline, started { pollFocus(limit: Self.focusBatch, onlyKeys: keys) }
+            // Processing of focused inputs not read yet (strip EQ previews), paced; /xremote echoes keep it fresh.
+            let unread = keys.filter { X32Processing.supports($0.kind) && processing[$0]?.bands == nil }
+            if !unread.isEmpty, client.isOnline, started {
+                readPaced(unread.flatMap(Self.processingAddresses), from: 0, generation: syncGeneration)
+            }
         }
     }
 
     public func clientGone(_ clientId: String) {
-        q.async { [self] in focus[clientId] = nil }
+        q.async { [self] in focus[clientId] = nil; inspected[clientId] = nil }
+    }
+
+    // MARK: Processing (trim, low cut, EQ)
+
+    public func inspect(clientId: String, strip: String?) {
+        let k = strip.flatMap(Self.parseKey).flatMap { X32Processing.supports($0.kind) ? $0 : nil }
+        q.async { [self] in
+            inspected[clientId] = k
+            if let k, client.isOnline, started { pollProcessing(keys: [k], limit: 32) }
+        }
+    }
+
+    private static func processingAddresses(_ k: Key) -> [String] {
+        var out: [String] = []
+        for c in ProcessingControl.allCases {
+            for b in (c.isBand ? X32Processing.bandRange.map { Optional($0) } : [nil]) {
+                if let a = X32WritePolicy.processingAddress(k.kind, k.index, c, band: b) { out.append(a) }
+            }
+        }
+        return out
+    }
+
+    /// Queries the processing of `keys` (or every inspected strip, round robin), at most `limit` addresses (q).
+    /// Skipped while the talkback strip is open, like the focus cycle.
+    private func pollProcessing(keys only: [Key]? = nil, limit: Int) {
+        guard client.isOnline, gate.isStripOpenCached != true else { return }
+        let ks = only ?? Array(Set(inspected.values)).sorted { ($0.kind.rawValue, $0.index) < ($1.kind.rawValue, $1.index) }
+        let addrs = ks.flatMap(Self.processingAddresses)
+        guard !addrs.isEmpty else { return }
+        let n = min(limit, addrs.count)
+        if only != nil { for a in addrs.prefix(n) { client.sendQuery(a) }; return }
+        for i in 0..<n { client.sendQuery(addrs[(inspectCursor + i) % addrs.count]) }
+        inspectCursor = (inspectCursor + n) % max(1, addrs.count)
+    }
+
+    /// At most syncBatch queries per syncBatchGapMs (q). Stops on a resync or while the talkback strip is open.
+    private func readPaced(_ addrs: [String], from: Int, generation: Int) {
+        guard started, generation == syncGeneration, client.isOnline, gate.isStripOpenCached != true else { return }
+        let end = min(from + Self.syncBatch, addrs.count)
+        for a in addrs[from..<end] { client.sendQuery(a) }
+        guard end < addrs.count else { return }
+        q.asyncAfter(deadline: .now() + .milliseconds(Self.syncBatchGapMs)) { [weak self] in
+            self?.readPaced(addrs, from: end, generation: generation)
+        }
+    }
+
+    /// Engineering value -> console argument, or nil when out of law.
+    private static func processingArg(_ c: ProcessingControl, _ v: Double) -> OSCArgument? {
+        guard v.isFinite else { return nil }
+        switch c {
+        case .hpfOn, .eqOn: return .int(v >= 0.5 ? 1 : 0)
+        case .eqType:
+            guard let t = EQBandType(rawValue: Int(v.rounded())) else { return nil }
+            return .int(Int32(t.rawValue))
+        default:
+            guard let law = X32Processing.law(c) else { return nil }
+            return .float(Float(law.normalized(v)))
+        }
+    }
+
+    public func setProcessing(_ c: MixerSetProcessing) async throws {
+        let k = Key(kind: c.kind, index: c.index)
+        if policy.isTalkback(c.kind, c.index) { throw lockedError(k) }
+        guard let addr = X32WritePolicy.processingAddress(c.kind, c.index, c.control, band: c.band) else {
+            log.info("processing refused reason=no_control kind=\(c.kind.rawValue) index=\(c.index) control=\(c.control.rawValue)")
+            throw ServiceError("No \(c.control.rawValue) on \(Self.defaultName(k))")
+        }
+        guard let arg = Self.processingArg(c.control, c.value) else { throw ServiceError("Bad \(c.control.rawValue) value") }
+        switch policy.checkProcessing(addr) {
+        case .allow: break
+        case .talkback: throw lockedError(k)
+        case .deny(let why):
+            log.warn("processing refused reason=\(why) address=\(addr)")
+            throw ServiceError("That console control is not writable (\(why))")
+        }
+        guard client.isOnline else { throw ServiceError("Console offline") }
+        if c.touch == true {
+            q.sync {
+                var t = procTouches[addr] ?? Touch()
+                t.pending = arg.doubleValue
+                procTouches[addr] = t
+                if !t.scheduled { flushProcessingTouch(addr, isInt: c.control.isSwitch || c.control == .eqType) }
+            }
+            return
+        }
+        q.sync {
+            var t = procTouches[addr] ?? Touch()
+            t.generation += 1; t.pending = nil; t.scheduled = false; t.lastSendMono = MonotonicClock.nowMs()
+            procTouches[addr] = t
+        }
+        client.set(addr, arg)
+        let want = arg.doubleValue ?? 0
+        let tol = X32Processing.law(c.control)?.tolerance ?? 0.01
+        guard let v = await readBack(addr, { abs($0 - want) <= max(tol, 0.01) }) else {
+            log.warn("processing not confirmed address=\(addr)")
+            throw ServiceError("Console did not confirm the \(c.control.rawValue) change")
+        }
+        q.async { [self] in apply(OSCMessage(addr, [v])) }
+    }
+
+    private func flushProcessingTouch(_ addr: String, isInt: Bool) {
+        guard var t = procTouches[addr], let v = t.pending else { return }
+        let now = MonotonicClock.nowMs()
+        let wait = Self.touchGapMs - (now - t.lastSendMono)
+        if wait > 0 {
+            t.scheduled = true
+            procTouches[addr] = t
+            let gen = t.generation
+            q.asyncAfter(deadline: .now() + .milliseconds(Int(wait))) { [weak self] in
+                guard let self, var t = self.procTouches[addr], t.generation == gen else { return }
+                t.scheduled = false
+                self.procTouches[addr] = t
+                self.flushProcessingTouch(addr, isInt: isInt)
+            }
+            return
+        }
+        t.pending = nil
+        t.lastSendMono = now
+        procTouches[addr] = t
+        guard policy.checkProcessing(addr) == .allow else { return }
+        let arg: OSCArgument = isInt ? .int(Int32(v.rounded())) : .float(Float(v))
+        client.set(addr, arg)
+        applyProcessing(addr, arg)
+    }
+
+    /// A processing reply or echo (q). Returns false when the address is not a processing control.
+    @discardableResult
+    private func applyProcessing(_ addr: String, _ arg: OSCArgument) -> Bool {
+        guard let (k, c, band) = procFields[addr], let d = arg.doubleValue else { return false }
+        var p = processing[k] ?? MixerProcessing(kind: k.kind, index: k.index)
+        switch c {
+        case .trim: p.trim = X32Processing.trim.value(d)
+        case .hpfOn: p.hpfOn = d >= 0.5
+        case .hpfFreq: p.hpfFreq = X32Processing.hpf.value(d)
+        case .eqOn: p.eqOn = d >= 0.5
+        case .eqType, .eqFreq, .eqGain, .eqQ:
+            guard let b = band else { return true }
+            var bands = p.bands ?? EQBand.defaults
+            var e = bands[b - 1]
+            switch c {
+            case .eqType: e.type = EQBandType(rawValue: Int(d.rounded())) ?? e.type
+            case .eqFreq: e.freq = X32Processing.eqFreq.value(d)
+            case .eqGain: e.gain = X32Processing.eqGain.value(d)
+            default: e.q = X32Processing.eqQ.value(d)
+            }
+            bands[b - 1] = e
+            p.bands = bands
+        }
+        processing[k] = p
+        schedulePublish()
+        return true
     }
 
     /// "ch/9", "auxin/01", "bus/12", "dca/3", "mutegroup/1", "main/1" -> Key, or nil.
@@ -733,6 +910,7 @@ public final class X32MixerService: MixerService, DebugRouteProvider, @unchecked
             break
         }
         guard let arg = msg.arguments.first else { return }
+        if applyProcessing(msg.address, arg) { return }
         if msg.address.hasPrefix("/-stat/solosw/") {
             guard let n = Int(msg.address.dropFirst("/-stat/solosw/".count)), X32Solo.range.contains(n),
                   let d = arg.doubleValue else {
@@ -804,6 +982,11 @@ public final class X32MixerService: MixerService, DebugRouteProvider, @unchecked
                 self.lastStrips = list
                 self.hub?.publish(strips: list)
             }
+            let proc = self.processing.values.sorted { ($0.kind.rawValue, $0.index) < ($1.kind.rawValue, $1.index) }
+            if proc != self.lastProcessing {
+                self.lastProcessing = proc
+                self.hub?.publish(processing: proc)
+            }
         }
     }
 
@@ -823,6 +1006,8 @@ public final class X32MixerService: MixerService, DebugRouteProvider, @unchecked
         }
         tickCount += 1
         if online, started, tickCount % Self.focusCycleTicks == 0 { pollFocus(limit: Self.focusBatch) }
+        // Inspected channel: one strip's ~20 controls re-read every second, so console-side changes show up.
+        if online, started, tickCount % 10 == 5 { pollProcessing(limit: 24) }
         updateHealth()
     }
 

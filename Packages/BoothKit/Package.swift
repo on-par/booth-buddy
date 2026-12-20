@@ -5,7 +5,7 @@
 //   BoothProtocol   shared wire models + codec + audio frame format     (no deps)
 //   BoothSupport    shared helpers: logging, PCM16, OSC, monotonic clock (no deps)
 //   BoothTransport  shared WebSocket client + NW parameters               (Protocol, Support)
-//   BoothDesign     shared SwiftUI design tokens and components           (no deps)
+//   BoothDesign     shared SwiftUI design tokens and components           (Protocol: pure models for console views)
 //   BoothBrainCore  macOS server logic                                    (Protocol, Support, Transport, Design)
 //   BoothBuddyKit   iPhone app logic and screens                          (Protocol, Support, Transport, Design)
 // BoothBrainCore and BoothBuddyKit never depend on each other.
@@ -28,7 +28,7 @@ let package = Package(
         .target(name: "BoothProtocol"),
         .target(name: "BoothSupport"),
         .target(name: "BoothTransport", dependencies: ["BoothProtocol", "BoothSupport"]),
-        .target(name: "BoothDesign"),
+        .target(name: "BoothDesign", dependencies: ["BoothProtocol"]),
         .target(name: "BoothBrainCore", dependencies: ["BoothProtocol", "BoothSupport", "BoothTransport", "BoothDesign"]),
         .target(name: "BoothBuddyKit", dependencies: ["BoothProtocol", "BoothSupport", "BoothTransport", "BoothDesign"]),
         .executableTarget(name: "boothbrain", dependencies: ["BoothBrainCore"]),

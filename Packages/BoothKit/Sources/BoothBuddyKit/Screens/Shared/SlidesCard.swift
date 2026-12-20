@@ -1,6 +1,7 @@
-// ProPresenter. Live tab (.live): LIVE / NEXT slide text, Next slide, Stage Message. Room tab (.full): adds
+// ProPresenter. Live tab (.live): the live slide as ProPresenter shows it (image, text fallback), NEXT slide text, Next slide, Stage Message. Room tab (.full): adds
 // Previous, the slide list (jump needs pp.jump) and timers.
 import SwiftUI
+import UIKit
 import BoothProtocol
 import BoothDesign
 
@@ -15,10 +16,9 @@ struct SlidesCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
             SectionHeader("ProPresenter", trailing: slideCounter)
-            HStack(spacing: Theme.Space.xs) {
-                slideTile(label: "LIVE", text: pp.current?.text, live: true)
-                slideTile(label: "NEXT", text: pp.next?.text, live: false)
-            }
+            SlideScreen(image: Self.liveImage(model.snapshot.ppThumbnail, pp), text: pp.current?.text,
+                        caption: pp.presentationName)
+            slideTile(label: "NEXT", text: pp.next?.text, live: false)
             HStack(spacing: Theme.Space.xs) {
                 if mode == .full { stepButton("Previous", system: "chevron.left") { model.triggerSlide(.previous) } }
                 stepButton("Next slide", system: "chevron.right") { model.triggerSlide(.next) }
@@ -117,6 +117,18 @@ struct SlidesCard: View {
         return "Slide \(i + 1) of \(n)"
     }
 
+    /// The live slide image, decoded once per thumbnail (the snapshot redraws this card often).
+    @MainActor private static var imageCache: (key: Int64, image: Image)?
+
+    @MainActor static func liveImage(_ t: PPThumbnail?, _ pp: PPState) -> Image? {
+        guard let t, t.slideIndex == pp.slideIndex, t.presentationUUID == pp.presentationUUID else { return nil }
+        if let c = imageCache, c.key == t.capturedMs { return c.image }
+        guard let d = t.imageData, let ui = UIImage(data: d) else { return nil }
+        let img = Image(uiImage: ui)
+        imageCache = (t.capturedMs, img)
+        return img
+    }
+
     private func slideTile(label: String, text: String?, live: Bool) -> some View {
         ZStack {
             LinearGradient(colors: [Color(hex: 0x1B2347), Color(hex: 0x2E1F4D)],
@@ -130,7 +142,7 @@ struct SlidesCard: View {
                 .padding(.horizontal, Theme.Space.xs)
                 .padding(.top, Theme.Space.s)
         }
-        .frame(maxWidth: .infinity, minHeight: 96)
+        .frame(maxWidth: .infinity, minHeight: live ? 96 : 60)
         .overlay(alignment: .topLeading) {
             Text(label)
                 .font(Theme.Font.caption).kerning(0.8)

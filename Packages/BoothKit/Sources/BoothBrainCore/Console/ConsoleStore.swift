@@ -40,6 +40,9 @@ public final class ConsoleStore {
     public private(set) var lastAck: [String: Ack] = [:]
 
     @ObservationIgnored private var pending: [String: CheckedContinuation<Ack, Never>] = [:]
+    @ObservationIgnored private var procPending: [String: MixerSetProcessing] = [:]
+    @ObservationIgnored private var procLastSend: [String: Int64] = [:]
+    @ObservationIgnored private var procScheduled: Set<String> = []
     @ObservationIgnored private let log = Log("ConsoleStore")
     private static let ackTimeoutMs = 5000
 
@@ -126,11 +129,51 @@ public final class ConsoleStore {
     public func fireCue(_ cueId: String) async { await perform(.lightingTrigger(LightingTrigger(cueId: cueId))) }
     /// Remembered so a reconnect or Apply (new Hub) re-subscribes; otherwise meters freeze while looking live.
     @ObservationIgnored private var wantsLevels = false
-    public func subscribeLevels(_ on: Bool) {
+    @ObservationIgnored private var wantsFocus: [String]?
+    @ObservationIgnored private var inspectedStrip: String?
+    public func subscribeLevels(_ on: Bool, focus: [String]? = nil) {
         wantsLevels = on
-        send(.mixerSubscribe(MixerSubscribe(levels: on)))
+        if let focus { wantsFocus = focus.isEmpty ? nil : focus }
+        send(.mixerSubscribe(MixerSubscribe(levels: on, focus: focus)))
+    }
+
+    /// Knob / curve drags stream at most every 40 ms per control (latest wins); the release is sent and acked.
+    public func setProcessing(_ cmd: MixerSetProcessing) {
+        let key = "\(cmd.kind.rawValue)/\(cmd.index)|\(cmd.control.rawValue)|\(cmd.band ?? 0)"
+        guard cmd.touch == true else {
+            procPending[key] = nil
+            Task { await perform(.mixerSetProcessing(cmd)) }
+            return
+        }
+        procPending[key] = cmd
+        let now = MonotonicClock.nowMs()
+        let wait = 40 - (now - (procLastSend[key] ?? 0))
+        if wait <= 0 { flushProcessing(key); return }
+        guard procScheduled.insert(key).inserted else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(Int(wait))) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.procScheduled.remove(key)
+                self.flushProcessing(key)
+            }
+        }
+    }
+
+    private func flushProcessing(_ key: String) {
+        guard let cmd = procPending.removeValue(forKey: key) else { return }
+        procLastSend[key] = MonotonicClock.nowMs()
+        send(.mixerSetProcessing(cmd))
     }
     public func requestFlight() { send(.flightList) }
+    /// Processing the Brain has read for a strip, if any.
+    public func processing(_ kind: StripKind, _ index: Int) -> MixerProcessing? {
+        snapshot.processing?.first { $0.kind == kind && $0.index == index }
+    }
+    /// Tells the Brain which strip the channel inspector shows (nil = none).
+    public func inspect(_ strip: MixerStrip?) {
+        inspectedStrip = strip.map { "\($0.kind.rawValue)/\($0.index)" }
+        send(.mixerInspect(MixerInspect(strip: inspectedStrip)))
+    }
     public func sendChat(_ text: String, channelId: String = "booth") async {
         await perform(.chatSend(ChatSend(channelId: channelId, text: text, clientMsgId: UUID().uuidString)))
     }
@@ -159,7 +202,8 @@ public final class ConsoleStore {
             link.send(.flightList, id: nil)
             link.send(.chatHistory(ChatHistoryRequest(channelId: "booth")), id: nil)
             if let open = openChatId, open != "booth" { link.send(.chatHistory(ChatHistoryRequest(channelId: open)), id: nil) }
-            if wantsLevels { link.send(.mixerSubscribe(MixerSubscribe(levels: true)), id: nil) }
+            if wantsLevels { link.send(.mixerSubscribe(MixerSubscribe(levels: true, focus: wantsFocus)), id: nil) }
+            if let s = inspectedStrip { link.send(.mixerInspect(MixerInspect(strip: s)), id: nil) }
         case .message(let m):
             reduce(m)
         case .disconnected(let reason):
@@ -195,6 +239,8 @@ public final class ConsoleStore {
         case .mixerMeters(let s): meters = s.l; touch("meters")
         case .mixerStrips(let s): snapshot.strips = s.strips; touch("mixer")
         case .mixerLevels(let l): levels = l; touch("levels")
+        case .mixerProcessing(let l): snapshot.processing = l.strips; touch("processing")
+        case .ppThumbnail(let t): snapshot.ppThumbnail = t.jpeg == nil ? nil : t; touch("ppThumb")
         case .ppState(let s): snapshot.pp = s; touch("pp")
         case .pcoState(let s): snapshot.pco = s; touch("pco")
         case .teamState(let s): snapshot.team = s; touch("pco")

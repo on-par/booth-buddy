@@ -1,5 +1,6 @@
 // Audio tab, Mixer surface: bank bar, strips (4 per page in portrait with swipe paging, all 8 across in landscape),
-// mute group pads, and the strip itself (header, scribble name, fader + meter, dB, S and M).
+// mute group pads, and the strip itself (scribble strip, EQ preview, fader with dB scale + LED meter, dB readout,
+// S and M). Tapping the scribble strip opens the channel view (trim, low cut, 4-band EQ).
 // Switching banks or pages never touches solo, Listen In or talkback. While disconnected or with the console offline
 // the strips dim to 45% and ignore touches. The locked talkback strip (talkback on) stays in place, dimmed, with a
 // dashed border, LOCKED and no controls; its meter stays live.
@@ -148,6 +149,7 @@ struct MixerStripView: View {
     /// Short portrait screens: one-line name, S and M side by side.
     var dense = false
     @State private var renaming = false
+    @State private var detail = false
 
     /// Side-by-side S / M and one-line names.
     private var tight: Bool { landscape || dense }
@@ -157,80 +159,95 @@ struct MixerStripView: View {
     private var canRename: Bool {
         strip.kind == .ch && !locked && model.mixerLive && model.can("mixer.names")
     }
+    private var hasProcessing: Bool { model.hasProcessing(strip) }
 
     var body: some View {
         let soloed = model.isSoloed(strip)
-        VStack(spacing: landscape ? 3 : 5) {
-            header(soloed: soloed)
-            nameLabel
-            HStack(alignment: .center, spacing: 4) {
+        VStack(spacing: landscape ? 4 : 6) {
+            scribble(soloed: soloed)
+            if hasProcessing && !tight { processingRow }
+            HStack(alignment: .center, spacing: 2) {
                 MixerFader(value: model.faderValue(strip), enabled: model.canFader(strip), compact: landscape,
                            onChange: { model.faderChanged(strip, to: $0) },
                            onEnd: { model.faderEnded(strip, at: $0) })
                 if MixerBank.hasMeter(strip.kind), let level = meter {
-                    StripMeter(level: level, dark: model.levelsStale)
+                    LEDMeter(level: level, dark: model.levelsStale, width: 4, segments: landscape ? 18 : 24)
+                        .padding(.vertical, MixerFader.thumb / 2 - 4)
                 }
             }
             .frame(maxHeight: .infinity)
-            Text(X32Taper.label(model.faderValue(strip), unit: false))
-                .font(Theme.Font.caption.monospacedDigit())
-                .foregroundStyle(Theme.Palette.text2)
-                .lineLimit(1)
+            LCDReadout(X32Taper.label(model.faderValue(strip), unit: false), dim: locked || strip.muted, size: 11)
                 .accessibilityHidden(true)
             buttons(soloed: soloed)
         }
         .padding(.vertical, 6)
         .padding(.horizontal, 4)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(locked ? Theme.Palette.surface.opacity(0.5) : Theme.Palette.surface,
+        .background(locked ? AnyShapeStyle(Theme.Palette.surface.opacity(0.5)) : AnyShapeStyle(ConsoleTone.panel),
                     in: RoundedRectangle(cornerRadius: Theme.Radius.tile, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: Theme.Radius.tile, style: .continuous)
-                .strokeBorder(locked ? Theme.Palette.text3 : (soloed ? Theme.Palette.warning.opacity(0.6) : Theme.Palette.hairline),
-                              style: StrokeStyle(lineWidth: 1, dash: locked ? [5, 4] : []))
+                .strokeBorder(locked ? Theme.Palette.text3 : (soloed ? Theme.Palette.warning.opacity(0.7) : Theme.Palette.hairline),
+                              style: StrokeStyle(lineWidth: soloed ? 1.5 : 1, dash: locked ? [5, 4] : []))
         }
         .opacity(locked ? 0.6 : 1)
         .sheet(isPresented: $renaming) { StripRenameSheet(strip: strip) }
+        .sheet(isPresented: $detail) { ChannelDetailSheet(strip: strip) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(locked ? "Talkback strip \(strip.name), locked, controlled by Booth Brain"
                                    : "\(MixerBank.header(strip.kind, strip.index)), \(strip.name)")
     }
 
-    private func header(soloed: Bool) -> some View {
-        HStack(spacing: 4) {
-            if locked { Image(systemName: "lock.fill").font(.system(size: 10, weight: .bold)) }
-            Text(MixerBank.header(strip.kind, strip.index))
-                .font(Theme.Font.caption.monospacedDigit()).kerning(0.6)
-            if soloed {
-                Circle().fill(Theme.Palette.warning).frame(width: 7, height: 7).accessibilityLabel("Soloed")
-            }
-        }
-        .foregroundStyle(locked ? Theme.Palette.text3 : Theme.Palette.text2)
-        .frame(height: 14)
-    }
-
-    /// Two lines max. Long-press (0.5 s) renames input channels (not the talkback strip).
-    private var nameLabel: some View {
-        VStack(spacing: 1) {
-            Text(strip.name)
-                .font((landscape ? Theme.Font.caption : Theme.Font.footnote).weight(.semibold))
-                .foregroundStyle(locked ? Theme.Palette.text2 : Theme.Palette.text)
-                .multilineTextAlignment(.center)
-                .lineLimit(locked || tight ? 1 : 2)
-                .minimumScaleFactor(0.8)
-            if locked {
-                Text("LOCKED").font(Theme.Font.caption).kerning(0.6).foregroundStyle(Theme.Palette.text3)
-            }
-        }
-            .frame(maxWidth: .infinity)
-            .frame(height: tight ? 28 : 34)   // fixed, so every fader in a bank lines up (LOCKED included)
+    /// Tap opens the channel view (trim and EQ); long-press (0.5 s) renames input channels (not the talkback strip).
+    private func scribble(soloed: Bool) -> some View {
+        ScribbleStrip(header: MixerBank.header(strip.kind, strip.index),
+                      name: locked ? "\(strip.name)\nLOCKED" : strip.name,
+                      tint: soloed ? Theme.Palette.warning : Self.tint(strip.kind),
+                      lines: locked || tight ? 1 : 2, locked: locked)
+            .frame(height: tight ? 38 : 48)   // fixed, so every fader in a bank lines up (LOCKED included)
             .contentShape(Rectangle())
+            .onTapGesture {
+                guard hasProcessing else { return }
+                Haptics.light()
+                detail = true
+            }
             .onLongPressGesture(minimumDuration: 0.5) {
                 guard canRename else { return }
                 Haptics.light()
                 renaming = true
             }
+            .accessibilityAddTraits(hasProcessing ? .isButton : [])
+            .accessibilityHint(hasProcessing ? "Opens trim and EQ" : "")
             .accessibilityAction(named: "Rename") { if canRename { renaming = true } }
+    }
+
+    /// EQ response preview and trim, tap for the channel view.
+    private var processingRow: some View {
+        let p = model.processing(strip)
+        return Button { Haptics.light(); detail = true } label: {
+            VStack(spacing: 2) {
+                EQThumbnail(processing: p, hasLowCut: strip.kind == .ch)
+                    .frame(height: 22)
+                    .opacity(p == nil ? 0.35 : 1)
+                Text(p?.trim.map { "TRIM \(X32Processing.db($0))" } ?? "EQ")
+                    .font(.system(size: 8, weight: .bold, design: .monospaced))
+                    .foregroundStyle(Theme.Palette.text3)
+                    .lineLimit(1)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Trim and EQ for \(strip.name)")
+    }
+
+    static func tint(_ kind: StripKind) -> Color {
+        switch kind {
+        case .ch: return Theme.Palette.accent
+        case .auxin: return Color(hex: 0x64D2C8)
+        case .bus: return Color(hex: 0xC69BFF)
+        case .dca: return Theme.Palette.text
+        case .main: return Theme.Palette.text
+        case .mutegroup: return Theme.Palette.warning
+        }
     }
 
     @ViewBuilder private func buttons(soloed: Bool) -> some View {
@@ -244,14 +261,7 @@ struct MixerStripView: View {
     private func soloButton(_ soloed: Bool) -> some View {
         let enabled = model.canSolo(strip)
         return Button { model.toggleStripSolo(strip) } label: {
-            Text("S")
-                .font(Theme.Font.headline)
-                .foregroundStyle(soloed ? ClearSoloBar.ink : Theme.Palette.text2)
-                .frame(maxWidth: .infinity, minHeight: landscape ? 38 : Theme.Size.minTouch)
-                .background(soloed ? Theme.Palette.warning : Theme.Palette.surface2,
-                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(soloed ? Color.clear : Theme.Palette.hairline, lineWidth: 1))
+            ConsoleKey(title: "S", lit: soloed, color: Theme.Palette.warning, height: landscape ? 38 : Theme.Size.minTouch)
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
@@ -262,17 +272,9 @@ struct MixerStripView: View {
 
     private var muteButton: some View {
         let enabled = model.canMute(strip)
-        let color = strip.muted ? Theme.Palette.warning : Theme.Palette.ready
         return Button { model.toggleStripMute(strip) } label: {
-            Text(tight ? "M" : (strip.muted ? "MUTED" : "OPEN"))
-                .font((tight ? Theme.Font.headline : Theme.Font.caption.weight(.bold)))
-                .kerning(tight ? 0 : 0.5)
-                .foregroundStyle(locked ? Theme.Palette.text3 : color)
-                .frame(maxWidth: .infinity, minHeight: landscape ? 38 : Theme.Size.minTouch)
-                .background((locked ? Theme.Palette.surface3 : color).opacity(strip.muted ? 0.22 : 0.12),
-                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke((locked ? Theme.Palette.text3 : color).opacity(0.45), lineWidth: 1))
+            ConsoleKey(title: tight ? "M" : (strip.muted ? "MUTED" : "MUTE"), lit: strip.muted && !locked,
+                       color: Theme.Palette.warning, height: landscape ? 38 : Theme.Size.minTouch)
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
@@ -289,18 +291,8 @@ struct StripMeter: View {
     var width: CGFloat = 6
 
     var body: some View {
-        GeometryReader { g in
-            let h = g.size.height * CGFloat(dark ? 0 : max(0, min(1, level)))
-            ZStack(alignment: .bottom) {
-                RoundedRectangle(cornerRadius: 2).fill(dark ? Theme.Palette.surface2 : Theme.Palette.surface3)
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(level > 0.88 ? Theme.Palette.warning : Theme.Palette.ready)
-                    .frame(height: h)
-            }
-        }
-        .frame(width: width)
-        .padding(.vertical, MixerFader.thumb / 2)
-        .accessibilityHidden(true)
+        LEDMeter(level: level, dark: dark, width: width, segments: 16)
+            .padding(.vertical, MixerFader.thumb / 2)
     }
 }
 

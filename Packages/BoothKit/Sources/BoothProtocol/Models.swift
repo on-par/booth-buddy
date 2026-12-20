@@ -351,13 +351,16 @@ public struct BoothSnapshot: Codable, Equatable, Sendable {
     // Added after v1 (optional)
     public var devices: [DeviceStatus]?
     public var strips: [MixerStrip]?
+    public var processing: [MixerProcessing]?
+    public var ppThumbnail: PPThumbnail?
     public init(mixer: MixerState = MixerState(), pp: PPState = PPState(), pco: PCOState = PCOState(),
                 team: TeamState = TeamState(), atem: ATEMState = ATEMState(), lighting: LightingState = LightingState(),
                 links: [LinkStatus] = [], presence: [Peer] = [], ptt: PTTState = PTTState(),
-                devices: [DeviceStatus]? = nil, strips: [MixerStrip]? = nil) {
+                devices: [DeviceStatus]? = nil, strips: [MixerStrip]? = nil, processing: [MixerProcessing]? = nil,
+                ppThumbnail: PPThumbnail? = nil) {
         self.mixer = mixer; self.pp = pp; self.pco = pco; self.team = team; self.atem = atem
         self.lighting = lighting; self.links = links; self.presence = presence; self.ptt = ptt
-        self.devices = devices; self.strips = strips
+        self.devices = devices; self.strips = strips; self.processing = processing; self.ppThumbnail = ppThumbnail
     }
 
     public init(from d: Decoder) throws {
@@ -373,6 +376,8 @@ public struct BoothSnapshot: Codable, Equatable, Sendable {
         ptt = try c.decode(PTTState.self, forKey: .ptt)
         devices = try c.decodeIfPresent(LossyArray<DeviceStatus>.self, forKey: .devices)?.elements
         strips = try c.decodeIfPresent(LossyArray<MixerStrip>.self, forKey: .strips)?.elements
+        processing = try c.decodeIfPresent(LossyArray<MixerProcessing>.self, forKey: .processing)?.elements
+        ppThumbnail = try? c.decodeIfPresent(PPThumbnail.self, forKey: .ppThumbnail)
     }
 }
 
