@@ -44,8 +44,9 @@ struct MixerFader: View {
                     let unity = db == 0
                     HStack(spacing: 0) {
                         if margin >= 11 {
-                            Text(db <= -90 ? "∞" : (db > 0 ? "+\(Int(db))" : "\(Int(db))"))
+                            Text(db <= -90 ? "∞" : "\(Int(db))")
                                 .font(.system(size: 7.5, weight: unity ? .bold : .medium).monospacedDigit())
+                                .lineLimit(1).minimumScaleFactor(0.7)
                                 .foregroundStyle(unity ? Theme.Palette.text : Theme.Palette.text3)
                                 .frame(width: margin - 1, alignment: .trailing)
                         }

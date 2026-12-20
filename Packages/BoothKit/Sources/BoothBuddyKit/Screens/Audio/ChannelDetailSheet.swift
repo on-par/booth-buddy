@@ -25,8 +25,10 @@ struct ChannelDetailSheet: View {
                     .padding(12)
                     .background(ConsoleTone.panel, in: RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous).stroke(Theme.Palette.hairline, lineWidth: 1))
-                    Text("Drag a band on the curve to move its frequency and gain. Drag knobs up or down; double-tap resets.")
-                        .font(Theme.Font.footnote).foregroundStyle(Theme.Palette.text3)
+                    if model.canEditProcessing(live) {
+                        Text("Drag a band on the curve to move its frequency and gain. Drag knobs up or down; double-tap resets.")
+                            .font(Theme.Font.footnote).foregroundStyle(Theme.Palette.text3)
+                    }
                 }
                 .padding(Theme.Space.gutter)
             }
