@@ -178,6 +178,12 @@ public final class AppModel {
     @ObservationIgnored var levelsAtMono: Int64 = 0
     @ObservationIgnored var mixerVisible = false
     @ObservationIgnored var faderLastSend: [String: Int64] = [:]
+    // Channel processing knob sends (AppModel+Processing.swift), keyed by strip|control|band.
+    @ObservationIgnored var procLastSend: [String: Int64] = [:]
+    @ObservationIgnored var procPending: [String: MixerSetProcessing] = [:]
+    @ObservationIgnored var procScheduled: Set<String> = []
+    /// The strip the channel sheet shows (re-sent to the Brain after a reconnect).
+    @ObservationIgnored var inspectedStrip: String?
     @ObservationIgnored var faderPending: [String: Double] = [:]
     @ObservationIgnored var faderGeneration: [String: Int] = [:]
     @ObservationIgnored var faderRejected: Set<String> = []
@@ -479,6 +485,7 @@ public final class AppModel {
         // A new session has no Main LR arm and no levels subscription.
         resetMixerSession()
         if mixerVisible { sendMixerSubscription() }
+        resendInspect()
     }
 
     private func handleDisconnect(reason: String) {
@@ -546,6 +553,8 @@ public final class AppModel {
         case .mixerStrips(let s):
             // Names for every input and DCA (Customize Strips, Live chips) and the locked talkback strip.
             snapshot.strips = s.strips
+        case .mixerProcessing(let l): snapshot.processing = l.strips
+        case .ppThumbnail(let t): snapshot.ppThumbnail = t.jpeg == nil ? nil : t
         case .mixerLevels(let l):
             levels = l
             levelsAtMono = MonotonicClock.nowMs()

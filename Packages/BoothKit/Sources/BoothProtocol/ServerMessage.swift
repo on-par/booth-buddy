@@ -132,6 +132,8 @@ public enum ServerMessage: Equatable, Sendable {
     case mixerStrips(MixerStrips)
     case mixerLevels(MixerLevels)
     case devicesState(DevicesState)
+    case mixerProcessing(MixerProcessingList)
+    case ppThumbnail(PPThumbnail)
     /// Unknown `t`. Receivers ignore it.
     case unknown(String)
 
@@ -162,6 +164,8 @@ public enum ServerMessage: Equatable, Sendable {
         case .mixerStrips: return "mixer.strips"
         case .mixerLevels: return "mixer.levels"
         case .devicesState: return "devices.state"
+        case .mixerProcessing: return "mixer.processing"
+        case .ppThumbnail: return "pp.thumbnail"
         case .unknown(let t): return t
         }
     }

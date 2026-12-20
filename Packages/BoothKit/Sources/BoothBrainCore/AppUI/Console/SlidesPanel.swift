@@ -1,4 +1,4 @@
-// Slides tab: current/next slide, slide grid (jump), previous/next, stage message, ProPresenter timers.
+// Slides tab: the live slide as ProPresenter renders it (image, text fallback), next slide, slide grid (jump), previous/next, stage message, ProPresenter timers.
 import SwiftUI
 import BoothDesign
 import BoothProtocol
@@ -16,13 +16,23 @@ public struct SlidesPanel: View {
                 Card {
                     VStack(alignment: .leading, spacing: Theme.Space.xs) {
                         SectionHeader(pp.presentationName ?? "No presentation", trailing: positionText(pp))
-                        Text(pp.current?.text ?? "No slide").font(Theme.Font.title).foregroundStyle(Theme.Palette.text)
-                        Text("Next: " + (pp.next?.text ?? "none")).font(Theme.Font.callout).foregroundStyle(Theme.Palette.text2).lineLimit(2)
-                        HStack {
-                            Button("Previous") { Task { await store.slide(.previous) } }
-                            Button("Next") { Task { await store.slide(.next) } }
+                        HStack(alignment: .top, spacing: Theme.Space.s) {
+                            SlideScreen(image: liveSlideImage(store), text: pp.current?.text, caption: pp.presentationName)
+                                .frame(maxWidth: 520)
+                            VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                                Text("NEXT").font(Theme.Font.caption).kerning(0.8).foregroundStyle(Theme.Palette.text3)
+                                Text(pp.next?.text ?? "none").font(Theme.Font.callout).foregroundStyle(Theme.Palette.text2)
+                                    .lineLimit(4)
+                                Spacer(minLength: 0)
+                                HStack {
+                                    Button { Task { await store.slide(.previous) } } label: { Label("Previous", systemImage: "chevron.left") }
+                                    Button { Task { await store.slide(.next) } } label: { Label("Next", systemImage: "chevron.right") }
+                                }
+                                .controlSize(.large)
+                                .disabled(!store.can("pp.basic"))
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .disabled(!store.can("pp.basic"))
                     }
                 }
                 grid(pp)
@@ -149,7 +159,7 @@ public struct SlidesCompact: View {
                 Spacer()
                 if store.isSim("propresenter") { TagPill("SIM", color: Theme.Palette.accent) }
             }
-            Text(pp.current?.text ?? "No slide").font(Theme.Font.callout).foregroundStyle(Theme.Palette.text).lineLimit(2)
+            SlideScreen(image: liveSlideImage(store), text: pp.current?.text)
             HStack {
                 Text("Slide \((pp.slideIndex ?? -1) + 1) of \(pp.slideCount ?? 0)").font(Theme.Font.caption).foregroundStyle(Theme.Palette.text2)
                 Spacer()
@@ -161,4 +171,19 @@ public struct SlidesCompact: View {
                 .foregroundStyle(pp.stageMessage.isEmpty ? Theme.Palette.text3 : Theme.Palette.accent)
         }
     }
+}
+
+/// The live slide image for the current slide, decoded once per thumbnail.
+@MainActor private var slideImageCache: (key: Int64, image: Image)?
+
+@MainActor func liveSlideImage(_ store: ConsoleStore) -> Image? {
+    let pp = store.snapshot.pp
+    guard let t = store.snapshot.ppThumbnail, t.slideIndex == pp.slideIndex, t.presentationUUID == pp.presentationUUID else {
+        return nil
+    }
+    if let c = slideImageCache, c.key == t.capturedMs { return c.image }
+    guard let d = t.imageData, let ns = NSImage(data: d) else { return nil }
+    let img = Image(nsImage: ns)
+    slideImageCache = (t.capturedMs, img)
+    return img
 }

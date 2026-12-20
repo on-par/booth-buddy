@@ -153,6 +153,8 @@ public enum ClientMessage: Equatable, Sendable {
     case mixerSetLiveStrips(MixerLiveStrips)
     case lightingSetPinned(LightingSetPinned)
     case mixerArmMain(MixerArmMain)
+    case mixerInspect(MixerInspect)
+    case mixerSetProcessing(MixerSetProcessing)
     /// Unknown `t`. Receivers ignore it.
     case unknown(String)
 
@@ -201,6 +203,8 @@ public enum ClientMessage: Equatable, Sendable {
         case .mixerSetLiveStrips: return "mixer.setLiveStrips"
         case .lightingSetPinned: return "lighting.setPinned"
         case .mixerArmMain: return "mixer.armMain"
+        case .mixerInspect: return "mixer.inspect"
+        case .mixerSetProcessing: return "mixer.setProcessing"
         case .unknown(let t): return t
         }
     }

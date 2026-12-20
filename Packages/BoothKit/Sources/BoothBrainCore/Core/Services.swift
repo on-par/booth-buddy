@@ -43,6 +43,10 @@ public protocol BrainHub: AnyObject {
     func publish(strips: [MixerStrip])
     /// Bus/main/ch levels, 10 Hz, droppable, sent only to mixer.subscribe{levels:true} clients.
     func publish(levels: MixerLevels)
+    /// Channel processing the Brain has read (mixer.processing). Broadcast on change.
+    func publish(processing: [MixerProcessing])
+    /// Live slide image (pp.thumbnail). Broadcast on change.
+    func publish(ppThumbnail: PPThumbnail?)
     func record(_ draft: FlightDraft)
     func alert(_ level: AlertLevel, _ text: String)
     func send(_ message: ServerMessage, to clientId: String)
@@ -97,6 +101,10 @@ public protocol MixerService: AnyObject {
     func setFocus(clientId: String, strips: [String])
     /// A client disconnected: forget its focus.
     func clientGone(_ clientId: String)
+    /// Trim, low cut or EQ of an input channel or aux input, through X32WritePolicy.checkProcessing.
+    func setProcessing(_ command: MixerSetProcessing) async throws
+    /// The strip whose processing a client shows ("ch/5"); nil clears it. Read now and re-read on a slow cycle.
+    func inspect(clientId: String, strip: String?)
 }
 
 public extension MixerService {
@@ -109,6 +117,8 @@ public extension MixerService {
     /// Adapters without focused polling read everything on their own schedule.
     func setFocus(clientId: String, strips: [String]) {}
     func clientGone(_ clientId: String) {}
+    func setProcessing(_ command: MixerSetProcessing) async throws { throw ServiceError.unsupported("mixer.setProcessing") }
+    func inspect(clientId: String, strip: String?) {}
 }
 
 /// Debug hooks of the simulated console (sim mode only).

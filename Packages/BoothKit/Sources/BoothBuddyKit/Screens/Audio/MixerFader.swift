@@ -18,45 +18,48 @@ struct MixerFader: View {
 
     static let thumb: CGFloat = 44
     static let hit: CGFloat = 56
+    static let capWidth: CGFloat = 40
+    static let marks: [Double] = [10, 0, -10, -20, -30, -50, -90]
 
     var body: some View {
         GeometryReader { g in
             let h = g.size.height
+            let w = g.size.width
             let travel = max(1, h - Self.thumb)
             let p = CGFloat(min(1, max(0, value)))
             let thumbY = Self.thumb / 2 + (1 - p) * travel
-            let unityY = Self.thumb / 2 + (1 - CGFloat(X32Taper.unity)) * travel
+            // Scale labels sit in the margin left of the cap when the strip is wide enough.
+            let margin = (w - Self.capWidth) / 2
             ZStack(alignment: .top) {
-                // Track and fill
-                Capsule().fill(Theme.Palette.surface3).frame(width: 4)
-                    .padding(.vertical, Self.thumb / 2)
-                Capsule().fill(enabled ? Theme.Palette.accent.opacity(0.55) : Theme.Palette.text3.opacity(0.4))
-                    .frame(width: 4, height: max(0, h - Self.thumb / 2 - thumbY))
+                // Slot
+                Capsule().fill(ConsoleTone.glass)
+                    .overlay(Capsule().stroke(Color.white.opacity(0.06), lineWidth: 1))
+                    .frame(width: 6)
+                    .padding(.vertical, Self.thumb / 2 - 4)
+                Capsule().fill(enabled ? Theme.Palette.accent.opacity(0.35) : Theme.Palette.text3.opacity(0.25))
+                    .frame(width: 2, height: max(0, h - Self.thumb / 2 - thumbY))
                     .offset(y: thumbY)
-                // Scale ticks: +10, 0 (unity, longer), -10, -30, -60
-                ForEach([1.0, 0.5, 0.25, 0.0625], id: \.self) { tp in
-                    Rectangle().fill(Theme.Palette.hairlineStrong)
-                        .frame(width: 10, height: 1)
-                        .offset(y: Self.thumb / 2 + (1 - CGFloat(tp)) * travel)
-                }
-                Rectangle().fill(Theme.Palette.text2)
-                    .frame(width: 22, height: 2)
-                    .offset(y: unityY - 1)
-                    .accessibilityHidden(true)
-                // Thumb
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(enabled ? Theme.Palette.text : Theme.Palette.surface3)
-                    .overlay(
-                        VStack(spacing: 3) {
-                            ForEach(0..<3, id: \.self) { _ in
-                                Capsule().fill(Theme.Palette.canvas.opacity(enabled ? 0.55 : 0.3)).frame(width: 20, height: 2)
-                            }
+                ForEach(Self.marks, id: \.self) { db in
+                    let y = Self.thumb / 2 + (1 - CGFloat(X32Taper.position(db: db))) * travel
+                    let unity = db == 0
+                    HStack(spacing: 0) {
+                        if margin >= 11 {
+                            Text(db <= -90 ? "∞" : (db > 0 ? "+\(Int(db))" : "\(Int(db))"))
+                                .font(.system(size: 7.5, weight: unity ? .bold : .medium).monospacedDigit())
+                                .foregroundStyle(unity ? Theme.Palette.text : Theme.Palette.text3)
+                                .frame(width: margin - 1, alignment: .trailing)
                         }
-                    )
-                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Theme.Palette.hairlineStrong, lineWidth: 1))
-                    .frame(width: Self.thumb, height: compact ? 36 : Self.thumb)
+                        Spacer(minLength: 0)
+                    }
+                    .frame(width: w, height: 10)
+                    .offset(y: y - 5)
+                    Rectangle().fill(unity ? Theme.Palette.text2 : Theme.Palette.hairlineStrong)
+                        .frame(width: unity ? 22 : 14, height: unity ? 2 : 1)
+                        .offset(y: y - (unity ? 1 : 0.5))
+                }
+                .accessibilityHidden(true)
+                FaderCap(enabled: enabled, width: Self.capWidth, height: compact ? 36 : Self.thumb)
                     .offset(y: thumbY - (compact ? 18 : Self.thumb / 2))
-                    .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
             }
             .frame(maxWidth: .infinity)
             .overlay {

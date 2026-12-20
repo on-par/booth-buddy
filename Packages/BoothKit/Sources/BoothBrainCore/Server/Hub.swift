@@ -31,7 +31,8 @@ public final class Hub: BrainHub, @unchecked Sendable {
     public static let capabilities = ["router", "strips", "levels", "devices", "ptt.kill", "pco.control", "atem.control",
                                       "pp.slides", "pp.timers", "lighting.previous", "mixer.solo", "mixer.names", "mixer.dcas",
                                       "mixer.liveStrips", "lighting.pins",
-                                      "mixer.armMain", "mixer.focus", "mixer.auxLevels", "talkback.optIn"]
+                                      "mixer.armMain", "mixer.focus", "mixer.auxLevels", "talkback.optIn",
+                                      "mixer.processing", "pp.thumbnail"]
 
     public init(brainName: String, simMode: Bool, clientConfig: ClientConfig, flight: FlightService,
                 hostId: String = UUID().uuidString, deviceModes: [String: DeviceMode] = [:],
@@ -63,6 +64,12 @@ public final class Hub: BrainHub, @unchecked Sendable {
     public func publish(atem: ATEMState) { update(\.atem, atem) { .atemState($0) } }
     public func publish(lighting: LightingState) { update(\.lighting, lighting) { .lightingState($0) } }
     public func publish(ptt: PTTState) { update(\.ptt, ptt) { .pttState($0) } }
+    public func publish(processing: [MixerProcessing]) {
+        update(\.processing, Optional(processing)) { .mixerProcessing(MixerProcessingList(strips: $0 ?? [])) }
+    }
+    public func publish(ppThumbnail: PPThumbnail?) {
+        update(\.ppThumbnail, ppThumbnail) { .ppThumbnail($0 ?? PPThumbnail(presentationUUID: nil, slideIndex: nil, jpeg: nil)) }
+    }
     public func publish(strips: [MixerStrip]) { update(\.strips, Optional(strips)) { .mixerStrips(MixerStrips(strips: $0 ?? [])) } }
 
     public func publish(link: LinkStatus) {

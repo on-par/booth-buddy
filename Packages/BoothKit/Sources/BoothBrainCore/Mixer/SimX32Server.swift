@@ -119,6 +119,26 @@ public final class SimX32Server: SimConsoleDebug, DebugRouteProvider, @unchecked
             params["/dca/\(d)/on"] = .int(1)
             params["/dca/\(d)/fader"] = .float(0.75)
         }
+        // Processing: digital trim, low cut and 4-band EQ (normalized 0...1 floats, int enums), a few channels shaped.
+        func seedProcessing(_ base: String, lowCut: Bool, n: Int) {
+            let shaped = n % 2 == 1
+            params[base + "/preamp/trim"] = .float(Float(X32Processing.trim.normalized(shaped ? Double(n % 5) - 2 : 0)))
+            if lowCut {
+                params[base + "/preamp/hpon"] = .int(shaped ? 1 : 0)
+                params[base + "/preamp/hpf"] = .float(Float(X32Processing.hpf.normalized(shaped ? 100 : 80)))
+            }
+            params[base + "/eq/on"] = .int(shaped ? 1 : 0)
+            for (i, b) in EQBand.defaults.enumerated() {
+                let e = base + "/eq/\(i + 1)"
+                let gain = shaped ? [-2.0, -3.5, 2.5, 1.5][i] : 0
+                params[e + "/type"] = .int(Int32(b.type.rawValue))
+                params[e + "/f"] = .float(Float(X32Processing.eqFreq.normalized(shaped && i == 1 ? 350 : b.freq)))
+                params[e + "/g"] = .float(Float(X32Processing.eqGain.normalized(gain)))
+                params[e + "/q"] = .float(Float(X32Processing.eqQ.normalized(b.q)))
+            }
+        }
+        for ch in 1...32 { seedProcessing(String(format: "/ch/%02d", ch), lowCut: true, n: ch) }
+        for a in 1...8 { seedProcessing(String(format: "/auxin/%02d", a), lowCut: false, n: a + 1) }
         for g in 1...6 { params["/config/mute/\(g)"] = .int(0) }
         // Solo switches 01-80 and the clear-all trigger (a set to it turns every switch off).
         for i in X32Solo.range { if let a = X32Solo.address(i) { params[a] = .int(0) } }

@@ -1,7 +1,9 @@
 // Every console write outside the talkback gate passes through here. Default deny: only the exact on/mute and
 // fader addresses of the mixer surface are writable. The talkback strip, sends, LR/mono assigns, talkback config,
 // actions (scene/snippet recall), status, routing and headamps are never writable through check().
-// Two narrow, typed exceptions have their own checks, so check() itself stays unchanged:
+// Three narrow, typed exceptions have their own checks, so check() itself stays unchanged:
+//   checkProcessing: digital trim, low cut and 4-band EQ of ch 01-32 / aux in 01-08 (never the talkback strip,
+//   never /headamp);
 //   checkName: /ch/NN/config/name with a 1-12 printable-ASCII value (input channels only, never the talkback strip);
 //   checkSolo: /-stat/solosw/NN (01-80, never the talkback strip's switch) and /-stat/clear/solo.
 // Talkback is opt-in: with no talkback strip (talkbackStrip nil = talkback off) no strip is locked, and every other
@@ -112,6 +114,60 @@ public struct X32WritePolicy: Sendable {
         if !talkbackPrefixValid, (1...40).contains(n) { return .talkback }
         return .allow
     }
+
+    /// Console address of one processing control, or nil (kind without processing, aux low cut, band out of 1-4,
+    /// index out of range). Digital trim only: the analog headamp (/headamp) is never built here.
+    /// UNVERIFIED on a console: /auxin/NN/preamp/trim and /auxin/NN/eq/B/... as the aux input paths.
+    public static func processingAddress(_ kind: StripKind, _ index: Int, _ control: ProcessingControl, band: Int?) -> String? {
+        guard X32Processing.supports(kind, control), ranges[kind]?.contains(index) == true else { return nil }
+        let base = kind == .ch ? String(format: "/ch/%02d", index) : String(format: "/auxin/%02d", index)
+        if control.isBand {
+            guard let b = band, X32Processing.bandRange.contains(b) else { return nil }
+            let leaf: String
+            switch control {
+            case .eqType: leaf = "type"
+            case .eqFreq: leaf = "f"
+            case .eqGain: leaf = "g"
+            default: leaf = "q"
+            }
+            return "\(base)/eq/\(b)/\(leaf)"
+        }
+        guard band == nil else { return nil }
+        switch control {
+        case .trim: return base + "/preamp/trim"
+        case .hpfOn: return base + "/preamp/hpon"
+        case .hpfFreq: return base + "/preamp/hpf"
+        case .eqOn: return base + "/eq/on"
+        default: return nil
+        }
+    }
+
+    /// Processing writes: exactly an address processingAddress builds (trim, low cut, EQ of ch 01-32 and aux in
+    /// 01-08), never the talkback strip in any spelling, never /headamp. Fails closed on an unparseable talkback prefix.
+    public func checkProcessing(_ address: String) -> Verdict {
+        let a = address.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let parts = a.split(separator: "/").map(String.init)
+        if let head = parts.first, head == "ch" || head == "auxin", parts.count >= 2 {
+            if !talkbackPrefixValid { return .talkback }
+            if let t = talkback, t.0.rawValue == head, Int(parts[1]) == t.1 { return .talkback }
+        }
+        if a.hasPrefix("/headamp") { return .deny("headamp") }
+        return Self.processingAddresses.contains(a) ? .allow : .deny("not a processing control")
+    }
+
+    private static let processingAddresses: Set<String> = {
+        var s = Set<String>()
+        for kind in [StripKind.ch, .auxin] {
+            for i in ranges[kind] ?? 1...1 {
+                for c in ProcessingControl.allCases {
+                    if c.isBand {
+                        for b in X32Processing.bandRange { if let a = processingAddress(kind, i, c, band: b) { s.insert(a) } }
+                    } else if let a = processingAddress(kind, i, c, band: nil) { s.insert(a) }
+                }
+            }
+        }
+        return s
+    }()
 
     /// The talkback strip's solo switch number, or nil when the prefix is unparseable.
     public var talkbackSolo: Int? { talkback.flatMap { X32Solo.index($0.0, $0.1) } }

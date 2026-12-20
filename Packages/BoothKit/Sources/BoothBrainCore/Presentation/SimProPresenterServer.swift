@@ -1,5 +1,9 @@
 // In-process ProPresenter simulator: a 12-slide "Amazing Grace" deck and three timers on 127.0.0.1.
 import Foundation
+import CoreGraphics
+import CoreText
+import ImageIO
+import AppKit
 
 public final class SimProPresenterServer: @unchecked Sendable {
     private let server: MiniHTTPServer
@@ -75,6 +79,10 @@ public final class SimProPresenterServer: @unchecked Sendable {
             Self.json(["presentation": Self.presentationJSON])
         }
         for i in Self.deck.indices {
+            server.route("GET", "/v1/presentation/\(Self.presentationUUID)/thumbnail/\(i)") { _ in
+                guard let d = SimSlideRenderer.jpeg(text: Self.deck[i].text) else { return .notFound }
+                return HTTPResponse(status: 200, contentType: "image/jpeg", body: d)
+            }
             server.route("GET", "/v1/presentation/active/\(i)/trigger") { [self] _ in
                 lock.lock(); index = i; lock.unlock()
                 return HTTPResponse(status: 204)
@@ -171,5 +179,46 @@ private struct SimTimer {
         let a = abs(r.seconds)
         let text = String(format: "%@%02d:%02d:%02d", r.seconds < 0 ? "-" : "", a / 3600, a / 60 % 60, a % 60)
         return ["id": ["uuid": uuid, "name": name, "index": 0], "time": text, "state": r.state]
+    }
+}
+
+/// Renders a simulated slide (white lyrics on a dark gradient, 480 x 270) as JPEG, like a ProPresenter thumbnail.
+enum SimSlideRenderer {
+    private static let cache = SimpleLock()
+    nonisolated(unsafe) private static var rendered: [String: Data] = [:]
+
+    static func jpeg(text: String) -> Data? {
+        cache.lock(); if let d = rendered[text] { cache.unlock(); return d }; cache.unlock()
+        let w = 480, h = 270
+        let space = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        let colors = [CGColor(red: 0.07, green: 0.09, blue: 0.16, alpha: 1), CGColor(red: 0.02, green: 0.02, blue: 0.04, alpha: 1)]
+        if let g = CGGradient(colorsSpace: space, colors: colors as CFArray, locations: [0, 1]) {
+            ctx.drawLinearGradient(g, start: CGPoint(x: 0, y: CGFloat(h)), end: CGPoint(x: 0, y: 0), options: [])
+        }
+        let font = CTFontCreateWithName("Helvetica-Bold" as CFString, 24, nil)
+        let style = NSMutableParagraphStyle()
+        style.alignment = .center
+        style.lineSpacing = 4
+        let attr = NSAttributedString(string: text, attributes: [
+            NSAttributedString.Key(kCTFontAttributeName as String): font,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(red: 1, green: 1, blue: 1, alpha: 1),
+            .paragraphStyle: style,
+        ])
+        let setter = CTFramesetterCreateWithAttributedString(attr)
+        let box = CGSize(width: CGFloat(w - 48), height: CGFloat(h - 40))
+        let fit = CTFramesetterSuggestFrameSizeWithConstraints(setter, CFRange(location: 0, length: 0), nil, box, nil)
+        let rect = CGRect(x: 24, y: (CGFloat(h) - fit.height) / 2, width: box.width, height: fit.height + 2)
+        let frame = CTFramesetterCreateFrame(setter, CFRange(location: 0, length: 0), CGPath(rect: rect, transform: nil), nil)
+        CTFrameDraw(frame, ctx)
+        guard let img = ctx.makeImage() else { return nil }
+        let out = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(out, "public.jpeg" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(dest, img, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        let d = out as Data
+        cache.lock(); rendered[text] = d; cache.unlock()
+        return d
     }
 }

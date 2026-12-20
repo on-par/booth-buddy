@@ -8,7 +8,8 @@ import Foundation
 public struct CommandPolicy: Sendable {
     public static let allGroups = ["mixer.mics", "mixer.full", "pp.basic", "pp.jump", "pco", "lighting", "listen", "ptt",
                                    "ptt.kill", "chat", "flight", "atem.preview", "atem.cut", "atem.macro", "atem.stream",
-                                   "mixer.solo", "mixer.names", "mixer.dca", "mixer.layout"]
+                                   "mixer.solo", "mixer.names", "mixer.dca", "mixer.layout", "mixer.processing"]
+    /// mixer.processing (trim, low cut, EQ of inputs and aux inputs; never headamps) is console-only by default.
     /// mixer.solo (monitor solo, never the room mix), mixer.names (scribble strips), mixer.dca (DCA mute only, the
     /// phone confirms first) and mixer.layout (Live-tab strip list) were added after v1 for the phone's Audio and Live tabs.
     public static let producerDefault = ["mixer.mics", "pp.basic", "pco", "lighting", "listen", "ptt", "ptt.kill", "chat",
@@ -232,6 +233,27 @@ public final class CommandRouter: @unchecked Sendable {
             if let f = c.focus { s.mixer.setFocus(clientId: peer.clientId, strips: f) }
             ack(id, peer, ok: true)
             return nil
+        case .mixerInspect(let c):
+            // Read-only: any paired client may look at a channel's processing.
+            s.mixer.inspect(clientId: peer.clientId, strip: c.strip)
+            ack(id, peer, ok: true)
+            return nil
+        case .mixerSetProcessing(let c):
+            if policy.isTalkbackStrip(c.kind, c.index) { refuseLocked(id, peer, m); return nil }
+            spec.group = "mixer.processing"; spec.device = "mixer"
+            if c.touch == true {
+                // Knob turn: latest wins in the service, never queued behind the mixer lane.
+                guard permitted(spec, peer, m, id) else { return nil }
+                let mixer = s.mixer
+                Task { [weak self] in
+                    do { try await mixer.setProcessing(c); self?.ack(id, peer, ok: true) } catch {
+                        let se = error as? ServiceError
+                        self?.ack(id, peer, code: se?.code, error: se?.message ?? errorCode(error))
+                    }
+                }
+                return nil
+            }
+            spec.op = { try await s.mixer.setProcessing(c) }
         case .mixerArmMain(let c):
             guard permitted(Spec(group: "mixer.full"), peer, m, id) else { return nil }
             if c.armed {

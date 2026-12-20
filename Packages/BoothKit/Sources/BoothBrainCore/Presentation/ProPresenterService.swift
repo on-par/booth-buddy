@@ -6,6 +6,7 @@
 //   GET    /v1/presentation/active/{index}/trigger   UNVERIFIED against a live ProPresenter
 //   GET    /v1/timers, /v1/timers/current             UNVERIFIED against a live ProPresenter
 //   GET    /v1/timer/{id}/{start|stop|reset}          UNVERIFIED against a live ProPresenter
+//   GET    /v1/presentation/{uuid}/thumbnail/{index}  UNVERIFIED against a live ProPresenter (live slide image)
 import Foundation
 import BoothProtocol
 
@@ -31,6 +32,11 @@ public final class ProPresenterService: PresentationService, @unchecked Sendable
     private var timerCountdown: [String: Bool] = [:]
     private var timersFailing = false
     private var lastLoggedKey: String?
+    /// Live slide image: the uuid#index it shows, and when a failed fetch may be retried.
+    private var thumbKey: String?
+    private var thumbRetryMono: Int64 = 0
+    private var thumbFetching = false
+    static let thumbMaxBytes = 600_000
     /// Stage message sent through Booth Buddy, with its sender.
     private var ownMessage: (text: String, from: String)?
 
@@ -307,6 +313,7 @@ public final class ProPresenterService: PresentationService, @unchecked Sendable
             publish(s)
             setLink(online: true, detail: nil)
             logSlide(s, uuid: uuid)
+            refreshThumbnail(uuid: uuid, index: index)
         } catch {
             let detail: String
             if case PollFailure.http(let c) = error { detail = "HTTP \(c)" }
@@ -316,6 +323,47 @@ public final class ProPresenterService: PresentationService, @unchecked Sendable
             log.debug("poll failed count=\(f) detail=\(detail)")
             if f >= 3 { setLink(online: false, detail: detail) }
         }
+    }
+
+    /// Fetches the live slide image once per slide change (off the poll loop). A failure publishes no image and is
+    /// retried after 5 s; ProPresenter versions without the endpoint just keep the text view on clients.
+    private func refreshThumbnail(uuid: String?, index: Int?) {
+        let key = uuid.flatMap { u in index.map { "\(u)#\($0)" } }
+        let now = MonotonicClock.nowMs()
+        lock.lock()
+        let changed = key != thumbKey
+        let retry = !changed && key != nil && thumbRetryMono != 0 && now >= thumbRetryMono
+        guard (changed || retry), !thumbFetching else { lock.unlock(); return }
+        thumbKey = key
+        thumbFetching = key != nil
+        let h = hub
+        lock.unlock()
+        guard let uuid, let index, let safe = uuid.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(.init(charactersIn: "-_."))) else {
+            h?.publish(ppThumbnail: nil)
+            return
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            var image: Data?
+            if let d = try? await self.get("/v1/presentation/\(safe)/thumbnail/\(index)?quality=480&thumbnail_type=jpeg"),
+               d.count > 4, d.count <= Self.thumbMaxBytes, Self.isImage(d) {
+                image = d
+            }
+            self.lock.lock()
+            self.thumbFetching = false
+            let stillCurrent = self.thumbKey == key
+            self.thumbRetryMono = image == nil ? MonotonicClock.nowMs() + 5000 : 0
+            self.lock.unlock()
+            guard stillCurrent else { return }
+            if image == nil { self.log.debug("thumbnail unavailable index=\(index)") }
+            h?.publish(ppThumbnail: PPThumbnail(presentationUUID: uuid, slideIndex: index, jpeg: image?.base64EncodedString()))
+        }
+    }
+
+    /// JPEG (FF D8) or PNG (89 50 4E 47).
+    static func isImage(_ d: Data) -> Bool {
+        let b = [UInt8](d.prefix(4))
+        return (b.count >= 2 && b[0] == 0xFF && b[1] == 0xD8) || b == [0x89, 0x50, 0x4E, 0x47]
     }
 
     private func publish(_ s: PPState) {

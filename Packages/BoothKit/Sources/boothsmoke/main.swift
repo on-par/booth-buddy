@@ -7,6 +7,7 @@ setvbuf(stdout, nil, _IOLBF, 0)
 /// Every case in run order: the original cases first, then core, then each area's cases, restarts last.
 let registry: [Smoke.Case] = Smoke.all + Smoke.coreCases + Smoke.presentationCases + Smoke.planCases
     + Smoke.lightingCases + Smoke.mixerCases + Smoke.switcherCases + Smoke.configCases + Smoke.remoteCases
+    + Smoke.processingCases
     + Smoke.coreLastCases
 
 func usage() -> Never {
