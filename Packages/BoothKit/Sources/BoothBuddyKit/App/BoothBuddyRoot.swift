@@ -117,6 +117,7 @@ public struct BoothBuddyRoot: View {
         case "audio": model.selectedTab = .audio
         case "serviceFlow", "booth": model.selectedTab = .booth
         case "room": model.selectedTab = .room
+        case "chat": model.selectedTab = .chat
         default: break
         }
         if let b = args.firstIndex(of: "-bbBank"), args.indices.contains(b + 1), let bank = MixerBank(rawValue: args[b + 1]) {

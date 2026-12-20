@@ -1,6 +1,7 @@
 // Single-window Booth Brain console. Host role: in-process LoopbackLink to the local BrainRuntime.
 // Remote role: RemoteLink to another Host; this app then never constructs mixer/talkback/audio services.
 // Launch args (also UserDefaults): -bbRole host|remote, -bbHost <host>, -bbPort <n>, -bbCode <6 digits>, -bbTab <tab>.
+// The Chat tab holds booth chat and direct messages; Comms holds talkback, presence and the flight recorder.
 // Device setup lives in the Settings window (Cmd-,); an old "-bbTab devices" falls back to Overview.
 import SwiftUI
 import BoothDesign
@@ -8,7 +9,7 @@ import BoothDesign
 public enum ConsoleRole: String, Sendable { case host, remote }
 
 public enum ConsoleTab: String, CaseIterable, Identifiable, Sendable {
-    case overview, service, slides, audio, switcher, lights, comms
+    case overview, service, slides, audio, switcher, lights, chat, comms
     public var id: String { rawValue }
     public var title: String { rawValue.capitalized }
     public var systemImage: String {
@@ -19,7 +20,8 @@ public enum ConsoleTab: String, CaseIterable, Identifiable, Sendable {
         case .audio: return "slider.vertical.3"
         case .switcher: return "video"
         case .lights: return "lightbulb"
-        case .comms: return "bubble.left.and.bubble.right"
+        case .chat: return "bubble.left.and.bubble.right"
+        case .comms: return "headphones"
         }
     }
 }
@@ -111,7 +113,10 @@ public struct ConsoleRootView: View {
     private func shell(_ store: ConsoleStore) -> some View {
         NavigationSplitView {
             List(ConsoleTab.allCases, selection: Binding(get: { tab }, set: { if let t = $0 { tab = t } })) { t in
-                Label(t.title, systemImage: t.systemImage).tag(t)
+                let n = t == .chat && tab != .chat ? store.unread.values.reduce(0, +) : 0
+                Label(t.title, systemImage: t.systemImage)
+                    .badge(n)
+                    .tag(t)
             }
             .navigationSplitViewColumnWidth(min: 160, ideal: 180)
         } detail: {
@@ -138,6 +143,7 @@ public struct ConsoleRootView: View {
         case .audio: MixerPanel(store: store)
         case .switcher: SwitcherPanel(store: store)
         case .lights: LightsPanel(store: store)
+        case .chat: ChatPanel(store: store)
         case .comms: CommsPanel(store: store)
         }
     }
