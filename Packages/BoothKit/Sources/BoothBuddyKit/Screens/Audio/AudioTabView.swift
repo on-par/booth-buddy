@@ -296,6 +296,7 @@ private struct LandscapeBottomRow: View {
     private static let tabs: [(BoothTab, String, String)] = [
         (.live, "Live", "dot.radiowaves.left.and.right"), (.audio, "Audio", "slider.vertical.3"),
         (.room, "Room", "lightbulb"), (.booth, "Booth", "person.2"),
+        (.chat, "Chat", "bubble.left.and.bubble.right"),
     ]
 
     var body: some View {

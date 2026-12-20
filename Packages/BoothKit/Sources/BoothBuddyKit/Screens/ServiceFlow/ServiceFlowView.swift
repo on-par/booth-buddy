@@ -4,7 +4,6 @@ import BoothProtocol
 
 public struct ServiceFlowView: View {
     @Environment(AppModel.self) private var model
-    @State private var chat: ChatChannel?
     @State private var showLog = false
 
     public init() {}
@@ -19,7 +18,6 @@ public struct ServiceFlowView: View {
             VStack(spacing: Theme.Space.s) {
                 RundownList()
                 TeamGrid()
-                ChatPills { chat = $0 }
                 PrimaryPillButton("Log Moment / Issue", systemImage: "flag", fullWidth: true) { showLog = true }
                 FlightRecorderSection()
             }
@@ -38,7 +36,6 @@ public struct ServiceFlowView: View {
                 }
             }
         }
-        .sheet(item: $chat) { ChatSheet(channel: $0) }
         .sheet(isPresented: $showLog) { LogMomentSheet() }
     }
 }
