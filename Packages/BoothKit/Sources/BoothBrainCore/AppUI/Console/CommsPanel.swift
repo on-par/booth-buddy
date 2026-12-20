@@ -1,4 +1,4 @@
-// Comms tab: talkback status + Kill talkback, booth chat, flight recorder, presence.
+// Comms tab: talkback status + Kill talkback, flight recorder, presence. Booth chat has its own Chat tab.
 import SwiftUI
 import BoothDesign
 
@@ -9,10 +9,9 @@ public struct CommsPanel: View {
         PanelScaffold("Comms", stale: !store.isConnected) {
             Card { CommsTalkbackRow(store: store) }
             HStack(alignment: .top, spacing: Theme.Space.s) {
-                Card { CommsBoothChat(store: store) }
+                Card { CommsFlightList(store: store) }
                 Card { CommsPresenceList(store: store) }.frame(width: 260)
             }
-            Card { CommsFlightList(store: store) }
         }
     }
 }
@@ -86,82 +85,6 @@ private struct CommsTalkbackRow: View {
     private func elapsed(_ ms: Int64) -> String {
         let s = max(0, Int(ms / 1000))
         return String(format: "%d:%02d", s / 60, s % 60)
-    }
-}
-
-/// Booth channel plus a direct-message channel per phone (online, or with history), the same ids the phones use.
-private struct CommsBoothChat: View {
-    let store: ConsoleStore
-    @State private var draft = ""
-    @State private var sending = false
-    @State private var channelId = "booth"
-
-    private var channels: [(id: String, title: String)] {
-        var out = [(id: "booth", title: "Booth")]
-        for p in store.snapshot.presence where p.clientId != store.link.clientId {
-            let id = store.dmChannel(with: p.clientId)
-            if p.online || store.chats[id] != nil { out.append((id: id, title: p.name)) }
-        }
-        return out
-    }
-
-    var body: some View {
-        let messages = store.chats[channelId] ?? []
-        VStack(alignment: .leading, spacing: Theme.Space.xs) {
-            HStack {
-                SectionHeader("Booth chat")
-                Picker("To", selection: $channelId) {
-                    ForEach(channels, id: \.id) { c in
-                        let n = store.unread[c.id] ?? 0
-                        Text(n > 0 ? "\(c.title) (\(n))" : c.title).tag(c.id)
-                    }
-                }
-                .fixedSize()
-            }
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                        if messages.isEmpty {
-                            Text("No messages yet").font(Theme.Font.callout).foregroundStyle(Theme.Palette.text3)
-                        }
-                        ForEach(messages) { m in
-                            HStack(alignment: .firstTextBaseline, spacing: Theme.Space.xs) {
-                                Text(clockText(m.ts)).font(Theme.Font.footnote.monospacedDigit()).foregroundStyle(Theme.Palette.text3)
-                                Text(m.fromName).font(Theme.Font.label).foregroundStyle(Theme.Palette.text)
-                                Text(m.text).font(Theme.Font.footnote).foregroundStyle(Theme.Palette.text2)
-                                    .textSelection(.enabled)
-                                Spacer(minLength: 0)
-                            }
-                            .id(m.id)
-                        }
-                    }
-                }
-                .frame(height: 220)
-                .onChange(of: messages.last?.id) { _, last in
-                    if let last { proxy.scrollTo(last, anchor: .bottom) }
-                }
-            }
-            HStack {
-                TextField(channelId == "booth" ? "Message the booth" : "Direct message", text: $draft)
-                    .textFieldStyle(.roundedBorder).onSubmit(send)
-                Button("Send", action: send).disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty || sending)
-            }
-        }
-        .onAppear { store.openChat(channelId) }
-        .onChange(of: channelId) { _, id in store.openChat(id) }
-        .onDisappear { store.openChatId = nil }
-    }
-
-    private func send() {
-        let text = draft.trimmingCharacters(in: .whitespaces)
-        guard !text.isEmpty, !sending else { return }
-        sending = true
-        Task {
-            // Keep the draft on failure; the store already raised an alert for it.
-            let ack = await store.perform(.chatSend(ChatSend(channelId: channelId, text: text, clientMsgId: UUID().uuidString)))
-            if ack.ok { draft = "" }
-            sending = false
-        }
     }
 }
 

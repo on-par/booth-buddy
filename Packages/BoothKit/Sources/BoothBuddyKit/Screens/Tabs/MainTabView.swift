@@ -1,4 +1,4 @@
-// Connected shell: four tabs (Live, Audio, Room, Booth), each with its own NavigationStack. Nothing floats over the
+// Connected shell: five tabs (Live, Audio, Room, Booth, Chat), each with its own NavigationStack. Nothing floats over the
 // tabs: Listen In / Hold to Talk sit inline in the Live and Audio content (InlineComms). The selected tab lives in
 // AppModel, so a brief disconnect (which keeps the session) never resets it.
 import SwiftUI
@@ -23,6 +23,10 @@ struct MainTabView: View {
             NavigationStack { ServiceFlowView() }
                 .tabItem { Label("Booth", systemImage: "person.2") }
                 .tag(BoothTab.booth)
+            NavigationStack { ChatTabView() }
+                .tabItem { Label("Chat", systemImage: "bubble.left.and.bubble.right") }
+                .badge(model.selectedTab == .chat ? 0 : model.unreadTotal)
+                .tag(BoothTab.chat)
         }
         .toolbarBackground(Theme.Palette.surface, for: .tabBar)
         .toolbarBackground(.visible, for: .tabBar)
@@ -31,7 +35,7 @@ struct MainTabView: View {
 }
 
 extension View {
-    /// Shared nav bar look for the Audio, Room and Booth tabs.
+    /// Shared nav bar look for the Audio, Room, Booth and Chat tabs.
     func boothNavBar(_ title: String) -> some View {
         self.navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)

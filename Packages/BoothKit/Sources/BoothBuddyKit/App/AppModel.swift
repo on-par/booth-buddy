@@ -37,9 +37,9 @@ public struct PendingConfirm: Equatable, Sendable, Identifiable {
     let message: ClientMessage
 }
 
-/// The four tabs shown once connected. Kept across brief disconnects.
+/// The five tabs shown once connected. Kept across brief disconnects.
 public enum BoothTab: String, Hashable, CaseIterable, Sendable {
-    case live, audio, room, booth
+    case live, audio, room, booth, chat
 }
 
 /// The Audio tab's two surfaces. Persisted per phone.
@@ -132,6 +132,8 @@ public final class AppModel {
     // MARK: Comms
     public var chats: [String: [ChatMessage]] = [:]
     public var unread: [String: Int] = [:]
+    /// Unread messages across every channel (the Chat tab badge).
+    public var unreadTotal: Int { unread.values.reduce(0, +) }
     public var flight: [FlightEntry] = []
     public var alerts: [AppAlert] = []
     public var me: Peer
