@@ -155,3 +155,11 @@ Built and tested against the simulators only; confirm on site before relying on 
 - **ATEM:** the reliable-send layer (packet ids, ACKs, retransmit, in-order receive), the write commands (preview, program, cut, auto, macro run, stream, record) and the macro, transition, stream and record state parsers, all ported from atem-connection.
 - **Lighting:** Lightkey's address format and name escaping; CoreMIDI destination lookup, note timing and the monitor input.
 - **Discovery and remote:** the `_blackmagic._tcp` and `_osc._udp` service types, HostGuard timing on a real LAN, and Remote Console connections across machines.
+
+## Contributing
+
+Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+MIT. See [LICENSE](LICENSE). Third-party code is listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
