@@ -154,6 +154,10 @@
   "audio": {
     "mode": "device"
   },
+  "mcp": {
+    "enabled": false,
+    "port": 7414
+  },
   "permissions": {
     "producer": [
       "mixer.mics",

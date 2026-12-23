@@ -57,6 +57,7 @@ Packages/BoothKit/        all logic
   BoothSupport            shared logging, PCM16, OSC codec, monotonic clock
   BoothTransport          shared WebSocket client, Brain connection and Bonjour browser (Network.framework)
   BoothDesign             shared dark booth design tokens and SwiftUI components
+  BoothMCP                read-only MCP endpoint and tools for AI apps
   BoothBrainCore          Brain: command router, server, X32, ProPresenter, PCO, ATEM, lighting, audio, talkback guard,
                           chat, flight recorder, and the Mac console (Host and Remote)
   BoothBuddyKit           iPhone: store, connection, audio and PTT, screens
@@ -125,9 +126,19 @@ Config lives outside the repo at `~/Library/Application Support/BoothBrain/confi
 - `lighting`: OSC host and port (Lightkey default 21600), `preset` (`lightkey` or `raw`), `page`, cue list (`id`, `name`, `subtitle`, `address`, `args`, `page`, `cue`, `transport`, `midiChannel`, `midiNote`, `shareWithProPresenter`, `pinned`, `confirmBeforeFire`), `nextAddress`, `previousAddress` and `midi` (see above). Status is always "last sent", never confirmed.
 - `audio.mode`: `device` (real interface, never the system default), `sim` or `off` (control-only Host).
 - `permissions`: role to permission groups, e.g. `{"producer": ["pco", "chat", "ptt", "ptt.kill"]}`.
+- `mcp`: `enabled` (default `false`), `port` (default 7414) and `token` (generated when MCP is turned on). See "Connect an AI app".
 - `role` (`host` or `remote`), `hostId` and `simPortBase` (simulator ports, default 20000).
 
 The Settings window (Cmd-,) on the Host edits these with one tab per device (mode, endpoint, Test, Discover) and applies them with one Apply. The Mixer tab also holds Talkback enabled and strip, `allowMain`, `criticalMuteGroups`, and "Phones get full mixer control" (adds `mixer.full` to the producer role). Planning Center credentials are stored only in the Keychain.
+
+## Connect an AI app (MCP)
+
+The Host can answer an AI app on the same Mac, such as Claude Code, over [MCP](https://modelcontextprotocol.io). It is off by default. In Settings > General > AI access (MCP) on the Host, turn on **Allow AI apps to read**, choose **Apply**, then copy the Claude Code command or the JSON into your AI app.
+
+- Tools: `get_booth_status`, `list_channels`, `get_channel` (trim, low cut and EQ, read from the console), `get_service_plan` and `get_current_slide`. Report card scores come from Sound Buddy's own MCP server.
+- **It can only read.** The tools have no path to `CommandRouter`, so they cannot send a command to any device. They use the Brain's own console connection and take no extra `/xremote` slot.
+- It listens on `127.0.0.1:7414` only and needs the bearer token in the copied text. The token is stored in `config.json`, like the pairing code. **Make a new key** disconnects every AI app that has the old one.
+- The AI app may send what it reads to its AI provider. Chat, team names, slide notes and stage messages are not offered.
 
 ## Sunday hardware checklist
 

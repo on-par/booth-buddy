@@ -57,6 +57,7 @@ extension BrainConfig {
         // talkback.enabled / talkback.strip belong to the Devices tab (Mixer card), not to Settings.
         talkback.maxSeconds = o.talkback.maxSeconds; talkback.armed = o.talkback.armed
         listen.mixes = o.listen.mixes
+        mcp = o.mcp
     }
 
     /// Keeps edits made while the Devices tab was open (phone pins, Live strips): they are saved by the router, so a

@@ -1,4 +1,4 @@
-// boothsmoke <case|all> --host 127.0.0.1 --port 7777 --http-port 7778 --code 000000
+// boothsmoke <case|all> --host 127.0.0.1 --port 7777 --http-port 7778 --code 000000 [--mcp-port 7414 --mcp-token T]
 // Cases live in SmokeCases.swift (the original set) and Cases/*.swift (one file per area).
 import Foundation
 
@@ -7,12 +7,12 @@ setvbuf(stdout, nil, _IOLBF, 0)
 /// Every case in run order: the original cases first, then core, then each area's cases, restarts last.
 let registry: [Smoke.Case] = Smoke.all + Smoke.coreCases + Smoke.presentationCases + Smoke.planCases
     + Smoke.lightingCases + Smoke.mixerCases + Smoke.switcherCases + Smoke.configCases + Smoke.remoteCases
-    + Smoke.processingCases
+    + Smoke.processingCases + Smoke.mcpCases
     + Smoke.coreLastCases
 
 func usage() -> Never {
     let names = registry.map(\.name).joined(separator: ", ")
-    FileHandle.standardError.write(Data("usage: boothsmoke <case|all> [--host H] [--port N] [--http-port N] [--code NNNNNN]\ncases: \(names)\n".utf8))
+    FileHandle.standardError.write(Data("usage: boothsmoke <case|all> [--host H] [--port N] [--http-port N] [--code NNNNNN] [--mcp-port N --mcp-token T]\ncases: \(names)\n".utf8))
     exit(2)
 }
 
@@ -29,6 +29,8 @@ while !args.isEmpty {
     case "--port": guard let n = UInt16(v) else { usage() }; ctx.port = n
     case "--http-port": guard let n = UInt16(v) else { usage() }; ctx.httpPort = n
     case "--code": ctx.code = v
+    case "--mcp-port": guard let n = Int(v) else { usage() }; ctx.mcpPort = n
+    case "--mcp-token": ctx.mcpToken = v
     default: usage()
     }
 }
