@@ -82,6 +82,7 @@ public struct ConsoleRootView: View {
         }
         .frame(minWidth: 980, minHeight: 640)
         .boothCanvas()
+        .tint(Theme.Palette.accent)
         .preferredColorScheme(.dark)
         .onAppear(perform: bootstrap)
         .onDisappear {

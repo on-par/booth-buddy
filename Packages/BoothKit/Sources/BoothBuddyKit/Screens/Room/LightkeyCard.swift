@@ -39,9 +39,9 @@ struct LightkeyCard: View {
                         Button { showAll = true } label: {
                             Label("All Scenes", systemImage: "square.grid.3x3")
                                 .font(Theme.Font.callout.weight(.semibold))
-                                .foregroundStyle(Theme.Palette.canvas)
+                                .foregroundStyle(Theme.Palette.onAccent)
                                 .frame(maxWidth: .infinity, minHeight: Theme.Size.minTouch)
-                                .background(Color.white, in: Capsule())
+                                .background(Theme.Palette.accent, in: Capsule())
                         }
                         .buttonStyle(.plain)
                         .disabled(lighting.cues.isEmpty)

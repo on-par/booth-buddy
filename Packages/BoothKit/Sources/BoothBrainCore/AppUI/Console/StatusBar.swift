@@ -91,7 +91,7 @@ private struct PairingPopover: View {
     @State private var address = firstLANAddress()
     @State private var copied = false
 
-    private static let popoverBg = Color(hex: 0x1A1D22)
+    private static let popoverBg = Theme.Palette.surface2
     private var code: String { BrainRuntime.shared.pairingCode }
     private var port: Int { BrainRuntime.shared.config.port }
     private var link: PairingLink? {

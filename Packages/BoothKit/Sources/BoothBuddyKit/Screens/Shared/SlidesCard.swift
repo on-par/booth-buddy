@@ -131,7 +131,7 @@ struct SlidesCard: View {
 
     private func slideTile(label: String, text: String?, live: Bool) -> some View {
         ZStack {
-            LinearGradient(colors: [Color(hex: 0x1B2347), Color(hex: 0x2E1F4D)],
+            LinearGradient(colors: [Theme.Palette.surface3, Theme.Palette.surface],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
             Text(text?.isEmpty == false ? text! : "No slide")
                 .font(Theme.Font.callout.weight(.semibold))
