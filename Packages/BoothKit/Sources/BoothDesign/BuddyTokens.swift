@@ -1,4 +1,4 @@
-// buddy-design-tokens 1.0.0 sha256:a410e6311d95e3f74321059737afff299ecf85768a54f7bb3e2efae9d5a0b138
+// buddy-look 1.0.0 sha256:a410e6311d95e3f74321059737afff299ecf85768a54f7bb3e2efae9d5a0b138
 // Generated in on-par/sound-buddy, packages/design-tokens. Do not edit: change the tokens there and copy the new file.
 import CoreGraphics
 
