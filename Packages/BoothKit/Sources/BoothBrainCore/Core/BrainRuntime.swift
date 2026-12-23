@@ -9,6 +9,7 @@
 // start() is fail-clean: anything it started is torn down (listeners awaited) before the error is rethrown.
 @_exported import BoothProtocol
 @_exported import BoothSupport
+import BoothMCP
 import Foundation
 
 public struct BrainLaunchOptions: Sendable {
@@ -47,6 +48,7 @@ public final class BrainRuntime: @unchecked Sendable {
     private var options = BrainLaunchOptions()
     private var server: BrainServer?
     private var debug: DebugRoutes?
+    private var mcp: MCPServer?
     private var simX32: SimX32Server?
     private var simPP: SimProPresenterServer?
     private var simLighting: SimLightingSink?
@@ -285,10 +287,29 @@ public final class BrainRuntime: @unchecked Sendable {
                                 runtime: self, providers: providers)
         self.debug = debug
         try debug.start()
+        startMCP(hub: hub, mixer: mixer)
 
         isServing = true
         hub.record(FlightDraft(kind: .auto, source: .system, text: simMode ? "Booth Brain started (simulators)" : "Booth Brain started"))
         log.info("Booth Brain '\(cfg.brainName)' up ws=\(cfg.port) http=127.0.0.1:\(cfg.httpPort) sim=\(simMode) pairing=\(pairingCode)")
+    }
+
+    /// Optional extra: a failure here is logged and never stops the booth from starting.
+    private func startMCP(hub: Hub, mixer: MixerService) {
+        guard config.mcp.enabled else { return }
+        if (config.mcp.token ?? "").count < MCPEndpoint.minTokenLength {
+            let token = MCPEndpoint.newToken()
+            persistRuntimeEdit { $0.mcp.token = token }
+        }
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
+        let source = BrainMCPSource(brainName: config.brainName, simulated: simMode, hub: hub, mixer: mixer)
+        guard let server = MCPServer(config: config.mcp, source: source, version: version) else { return }
+        do {
+            try server.start()
+            mcp = server
+        } catch {
+            log.warn("mcp not started port=\(config.mcp.port) error=\(errorCode(error))")
+        }
     }
 
     /// Tears down whatever is up. Talkback first (closes and force-mutes with read-back), then listeners (awaited).
@@ -302,13 +323,14 @@ public final class BrainRuntime: @unchecked Sendable {
         await services?.talkback.shutdown()
         await server?.stop()
         await debug?.stop()
+        await mcp?.stop()
         if let s = services {
             s.switcher.stop(); s.plan.stop(); s.lighting.stop(); s.presentation.stop()
             s.listen.stop(); s.talkbackSink.stop(); s.mixer.stop()
         }
         simX32?.stop(); simPP?.stop(); simLighting?.stop()
         if let a = activity { ProcessInfo.processInfo.endActivity(a) }
-        server = nil; debug = nil; simX32 = nil; simPP = nil; simLighting = nil; activity = nil
+        server = nil; debug = nil; mcp = nil; simX32 = nil; simPP = nil; simLighting = nil; activity = nil
         services = nil; router = nil; hub = nil
         isRunning = false
         log.info("Booth Brain stopped")

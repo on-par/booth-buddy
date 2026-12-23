@@ -20,6 +20,9 @@ struct Ctx {
     var port: UInt16
     var httpPort: UInt16
     var code: String
+    var mcpPort = 7414
+    /// nil = the Brain under test has MCP off; the mcp case fails and says so.
+    var mcpToken: String?
 }
 
 final class SmokeClient: @unchecked Sendable {

@@ -16,8 +16,10 @@ public struct HTTPResponse: Sendable {
     public var status: Int
     public var contentType: String
     public var body: Data
-    public init(status: Int = 200, contentType: String = "application/json", body: Data = Data()) {
-        self.status = status; self.contentType = contentType; self.body = body
+    /// Extra response headers.
+    public var headers: [String: String]
+    public init(status: Int = 200, contentType: String = "application/json", body: Data = Data(), headers: [String: String] = [:]) {
+        self.status = status; self.contentType = contentType; self.body = body; self.headers = headers
     }
     public static func json(_ data: Data, status: Int = 200) -> HTTPResponse { HTTPResponse(status: status, body: data) }
     public static func text(_ s: String, status: Int = 200) -> HTTPResponse {
@@ -99,6 +101,7 @@ public final class MiniHTTPServer: @unchecked Sendable {
         Task {
             let resp = await handler?(req) ?? .notFound
             var head = "HTTP/1.1 \(resp.status) \(MiniHTTPServer.reason(resp.status))\r\n"
+            for (name, value) in resp.headers.sorted(by: { $0.key < $1.key }) { head += "\(name): \(value)\r\n" }
             head += "Content-Type: \(resp.contentType)\r\nContent-Length: \(resp.body.count)\r\nConnection: close\r\n\r\n"
             var out = Data(head.utf8); out.append(resp.body)
             c.send(content: out, completion: .contentProcessed { _ in c.cancel() })
@@ -118,7 +121,8 @@ public final class MiniHTTPServer: @unchecked Sendable {
                 headers[l[..<i].lowercased()] = l[l.index(after: i)...].trimmingCharacters(in: .whitespaces)
             }
         }
-        let len = Int(headers["content-length"] ?? "0") ?? 0
+        // A negative length would trap when the body is sliced.
+        let len = max(0, Int(headers["content-length"] ?? "0") ?? 0)
         let bodyStart = sep.upperBound
         guard buf.count - bodyStart >= len else { return nil }
         let body = buf[bodyStart..<(bodyStart + len)]
@@ -131,8 +135,10 @@ public final class MiniHTTPServer: @unchecked Sendable {
     }
 
     static func reason(_ s: Int) -> String {
-        switch s { case 200: return "OK"; case 204: return "No Content"; case 400: return "Bad Request"
-        case 404: return "Not Found"; case 409: return "Conflict"; default: return "Status" }
+        switch s { case 200: return "OK"; case 202: return "Accepted"; case 204: return "No Content"; case 400: return "Bad Request"
+        case 401: return "Unauthorized"; case 403: return "Forbidden"; case 404: return "Not Found"
+        case 405: return "Method Not Allowed"; case 409: return "Conflict"; case 413: return "Content Too Large"
+        case 415: return "Unsupported Media Type"; default: return "Status" }
     }
 }
 
