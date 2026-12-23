@@ -1,6 +1,7 @@
 // Native output route picker (AVRoutePickerView): wired 3.5 mm / USB-C / Lightning headphones and IEMs, Bluetooth
 // headphones and IEMs, or the iPhone. Audio only (prioritizesVideoDevices = false).
 import SwiftUI
+import BoothDesign
 import BoothSupport
 #if os(iOS)
 import AVKit
@@ -29,7 +30,7 @@ struct RoutePickerButton: UIViewRepresentable {
     private func apply(_ v: AVRoutePickerView) {
         let c = UIColor(tint)
         v.tintColor = c
-        v.activeTintColor = UIColor(Color(hex: 0x8AA6FF))
+        v.activeTintColor = UIColor(Theme.Palette.accent)
     }
 
     /// Opens the system route list by tapping the picker's own button. Logs and does nothing if it is not on screen.
