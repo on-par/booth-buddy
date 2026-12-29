@@ -484,7 +484,9 @@ public struct MixerCompact: View {
     public init(store: ConsoleStore) { self.store = store }
     public var body: some View {
         let chans = store.snapshot.mixer.channels
-        HStack(alignment: .bottom, spacing: Theme.Space.xs) {
+        // Wraps to more rows when the card is narrow, so the strips never push past the Overview grid's column.
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 64, maximum: 80), spacing: Theme.Space.xs)],
+                  alignment: .leading, spacing: Theme.Space.s) {
             ForEach(Array(chans.enumerated()), id: \.element.id) { i, ch in
                 VStack(spacing: 6) {
                     LEDMeter(level: i < store.meters.count ? store.meters[i] : 0, width: 6, segments: 16).frame(height: 64)
@@ -496,7 +498,6 @@ public struct MixerCompact: View {
                     .disabled(!store.can("mixer.mics"))
                     .accessibilityLabel("\(ch.name) \(ch.muted ? "muted" : "on")")
                 }
-                .frame(width: 64)
             }
         }
     }
