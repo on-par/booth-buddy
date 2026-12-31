@@ -22,7 +22,7 @@ struct UpdateInstallButton: View {
     var body: some View {
         Group {
             if prominent {
-                Button("Install & Restart", action: tapped).buttonStyle(.borderedProminent)
+                Button("Install & Restart", action: tapped).buttonStyle(ProminentButtonStyle())
             } else {
                 Button("Install & Restart", action: tapped)
             }

@@ -120,7 +120,7 @@ struct DeviceSettingsPane: View {
     private var applyBar: some View {
         HStack(spacing: Theme.Space.xs) {
             Button("Apply") { model.apply() }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(ProminentButtonStyle())
                 .disabled(!model.dirty || model.applier.phase == .applying)
             Button("Revert") { model.draft = model.base }
                 .disabled(!model.dirty || model.applier.phase == .applying)

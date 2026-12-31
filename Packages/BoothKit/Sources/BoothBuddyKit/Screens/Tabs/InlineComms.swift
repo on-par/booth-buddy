@@ -22,7 +22,7 @@ struct InlineComms: View {
 /// 44 pt amber bar. Disabled (with "· reconnect to clear") while the socket is down.
 struct ClearSoloBar: View {
     @Environment(AppModel.self) private var model
-    static let ink = Color(hex: 0x1A1204)
+    static let ink = Theme.Palette.onAccent
 
     private var title: String {
         let s = model.solos
@@ -206,10 +206,10 @@ struct TalkPill: View {
             }
             Spacer(minLength: 0)
         }
-        .foregroundStyle(onAir ? Color.white : Theme.Palette.canvas)
+        .foregroundStyle(onAir ? Color.white : Theme.Palette.onAccent)
         .padding(.horizontal, Theme.Space.s - 2)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .background(onAir ? Theme.Palette.live : Color.white, in: Capsule())
+        .background(onAir ? Theme.Palette.live : Theme.Palette.accent, in: Capsule())
         .opacity(armed && model.isConnected ? 1 : 0.4)
         .contentShape(Capsule())
         .gesture(

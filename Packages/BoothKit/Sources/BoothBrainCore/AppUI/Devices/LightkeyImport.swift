@@ -161,7 +161,7 @@ private struct LightkeyPasteSheet: View {
                 Spacer()
                 Button("Cancel", role: .cancel, action: cancel)
                 Button("Preview") { done(text) }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(ProminentButtonStyle())
                     .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
@@ -218,7 +218,7 @@ private struct LightkeyPreviewSheet: View {
                 Button("Cancel", role: .cancel, action: cancel)
                 Button("Add to scenes") { apply(false) }.disabled(catalog.entries.isEmpty)
                 Button("Replace scenes") { apply(true) }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(ProminentButtonStyle())
                     .disabled(catalog.entries.isEmpty)
             }
         }

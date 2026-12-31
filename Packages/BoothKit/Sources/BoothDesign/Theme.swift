@@ -1,24 +1,27 @@
-// On PAR booth design tokens (Pixel's mockups). Shared by the iPhone app and the Brain app.
-// Colour means state: red = on air only, green = ready/open, amber = muted/issue, accent = you-are-here/comms.
+// Booth design tokens. Shared by the iPhone app and the Brain app. Colours and corners come from BuddyTokens, the look
+// all the Buddy apps share; add colours there or in this module, never in a screen (scripts/check-design.sh).
+// Colour means state: red = on air only, green = ready/open, orange = muted/issue, gold = you-are-here/comms/main action.
 import SwiftUI
 
 public enum Theme {
     public enum Palette {
-        public static let canvas = Color(hex: 0x0A0B0D)
-        public static let surface = Color(hex: 0x14161A)
-        public static let surface2 = Color(hex: 0x1C1F24)
-        public static let surface3 = Color(hex: 0x252930)
+        public static let canvas = Color(hex: BuddyTokens.bgApp)
+        public static let surface = Color(hex: BuddyTokens.bgPanel2)
+        public static let surface2 = Color(hex: BuddyTokens.surface)
+        public static let surface3 = Color(hex: BuddyTokens.surfaceRaised)
         public static let hairline = Color.white.opacity(0.07)
         public static let hairlineStrong = Color.white.opacity(0.12)
-        public static let text = Color(hex: 0xF3F4F6)
-        public static let text2 = Color(hex: 0xA3A9B3)
-        public static let text3 = Color(hex: 0x6C727C)
-        public static let accent = Color(hex: 0x8AA6FF)
-        public static let accentSoft = Color(hex: 0x8AA6FF).opacity(0.14)
-        public static let accentLine = Color(hex: 0x8AA6FF).opacity(0.45)
-        public static let live = Color(hex: 0xFF453A)
-        public static let ready = Color(hex: 0x30D158)
-        public static let warning = Color(hex: 0xFFB340)
+        public static let text = Color(hex: BuddyTokens.textPrimary)
+        public static let text2 = Color(hex: BuddyTokens.textSecondary)
+        public static let text3 = Color(hex: BuddyTokens.textTertiary)
+        public static let accent = Color(hex: BuddyTokens.accent)
+        public static let accentSoft = accent.opacity(BuddyTokens.goldTintOpacity)
+        public static let accentLine = accent.opacity(BuddyTokens.goldLineOpacity)
+        /// Dark ink on anything filled with accent or warning.
+        public static let onAccent = Color(hex: BuddyTokens.textOnAccent)
+        public static let live = Color(hex: BuddyTokens.issue500)
+        public static let ready = Color(hex: BuddyTokens.good500)
+        public static let warning = Color(hex: BuddyTokens.check500)
     }
 
     public enum Space {
@@ -33,8 +36,8 @@ public enum Theme {
     }
 
     public enum Radius {
-        public static let card: CGFloat = 20
-        public static let tile: CGFloat = 14
+        public static let card: CGFloat = BuddyTokens.radiusXl
+        public static let tile: CGFloat = BuddyTokens.radiusLg
     }
 
     public enum Size {

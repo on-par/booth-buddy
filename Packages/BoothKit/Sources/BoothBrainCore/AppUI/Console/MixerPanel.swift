@@ -279,8 +279,8 @@ public struct MixerPanel: View {
     static func tint(_ kind: StripKind) -> Color {
         switch kind {
         case .ch: return Theme.Palette.accent
-        case .auxin: return Color(hex: 0x64D2C8)
-        case .bus: return Color(hex: 0xC69BFF)
+        case .auxin: return ConsoleTone.auxin
+        case .bus: return ConsoleTone.bus
         case .dca, .main: return Theme.Palette.text
         case .mutegroup: return Theme.Palette.warning
         }

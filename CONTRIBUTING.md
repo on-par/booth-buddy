@@ -16,6 +16,7 @@ No church hardware needed. Follow the [Quick start](README.md#quick-start-no-chu
 ## Before you open a PR
 
 - Build both schemes (BoothBrain and BoothBuddy) in Xcode.
+- Run the design check: `scripts/check-design.sh` (shared colours unedited, none hard-coded in screens)
 - Run the smoke test: `scripts/smoke.sh`
 - Keep the PR focused on one thing. Smaller PRs get reviewed faster.
 - **UI changes:** include before/after screenshots (Mac window and/or iPhone) in the PR description.

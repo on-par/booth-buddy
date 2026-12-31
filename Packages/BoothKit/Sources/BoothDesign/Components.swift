@@ -89,7 +89,7 @@ public struct TagPill: View {
         Text(text.uppercased())
             .font(Theme.Font.caption)
             .kerning(0.6)
-            .foregroundStyle(filled ? Color.white : color)
+            .foregroundStyle(filled ? (color == Theme.Palette.live ? Color.white : Theme.Palette.onAccent) : color)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             .background(filled ? color : color.opacity(0.16), in: Capsule())
@@ -120,7 +120,7 @@ public struct MeterBar: View {
     }
 }
 
-/// White primary action pill (Advance, Hold to Talk, Log Moment).
+/// Gold primary action pill (Advance, Hold to Talk, Log Moment).
 public struct PrimaryPillButton: View {
     let title: String
     let systemImage: String?
@@ -136,12 +136,26 @@ public struct PrimaryPillButton: View {
                 Text(title)
             }
             .font(Theme.Font.headline)
-            .foregroundStyle(Theme.Palette.canvas)
+            .foregroundStyle(Theme.Palette.onAccent)
             .padding(.horizontal, Theme.Space.m)
             .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: Theme.Size.advance)
-            .background(Color.white, in: Capsule())
+            .background(Theme.Palette.accent, in: Capsule())
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// Gold main button for the Mac's forms and sheets, where the system's prominent style would put white text on gold.
+public struct ProminentButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    public init() {}
+    public func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(Theme.Font.label)
+            .foregroundStyle(Theme.Palette.onAccent)
+            .padding(.horizontal, 12).padding(.vertical, 5)
+            .background(Theme.Palette.accent, in: RoundedRectangle(cornerRadius: BuddyTokens.radiusSm, style: .continuous))
+            .opacity(isEnabled ? (configuration.isPressed ? 0.8 : 1) : 0.45)
     }
 }
 

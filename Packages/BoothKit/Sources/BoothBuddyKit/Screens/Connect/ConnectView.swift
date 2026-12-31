@@ -121,7 +121,7 @@ public struct ConnectView: View {
         .boothCanvas()
     }
 
-    /// Primary white pill. Opens the full-screen scanner.
+    /// Primary gold pill. Opens the full-screen scanner.
     private var scanButton: some View {
         Button { scanning = true } label: {
             HStack(spacing: Theme.Space.xs) {
@@ -129,9 +129,9 @@ public struct ConnectView: View {
                 Text("Scan QR Code")
             }
             .font(Theme.Font.headline)
-            .foregroundStyle(Theme.Palette.canvas)
+            .foregroundStyle(Theme.Palette.onAccent)
             .frame(maxWidth: .infinity, minHeight: 54)
-            .background(Color.white, in: Capsule())
+            .background(Theme.Palette.accent, in: Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityHint("Scan the pairing code shown on Booth Brain")

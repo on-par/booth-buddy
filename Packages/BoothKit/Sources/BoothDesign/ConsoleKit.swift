@@ -7,14 +7,18 @@ import BoothProtocol
 
 public enum ConsoleTone {
     /// Inset "glass" behind LCDs and meters.
-    public static let glass = Color(hex: 0x07080A)
-    public static let lcdText = Color(hex: 0xBFD3FF)
-    public static let panel = LinearGradient(colors: [Color(hex: 0x181B20), Color(hex: 0x121418)],
+    public static let glass = Color(hex: BuddyTokens.surfaceInset)
+    public static let lcdText = Color(hex: BuddyTokens.neutral200)
+    public static let panel = LinearGradient(colors: [Color(hex: BuddyTokens.surface), Color(hex: BuddyTokens.bgPanel)],
                                              startPoint: .top, endPoint: .bottom)
-    /// EQ band colours, band 1-4 (never red / green / amber, which carry state).
-    public static let bands: [Color] = [Color(hex: 0x8AA6FF), Color(hex: 0x64D2C8), Color(hex: 0xC69BFF), Color(hex: 0xF5A3D6)]
+    /// EQ band colours, band 1-4 (never red / green / orange / gold, which carry meaning).
+    public static let bands: [Color] = [Color(hex: BuddyTokens.eqBand1), Color(hex: BuddyTokens.eqBand2),
+                                        Color(hex: BuddyTokens.eqBand3), Color(hex: BuddyTokens.eqBand4)]
+    /// Strip kinds that need their own colour beside the gold input strips.
+    public static let auxin = Color(hex: BuddyTokens.eqBand2)
+    public static let bus = Color(hex: BuddyTokens.eqBand3)
     /// Dark ink on lit amber / accent keys.
-    public static let ink = Color(hex: 0x1A1204)
+    public static let ink = Theme.Palette.onAccent
     public static func band(_ b: Int) -> Color { bands[(max(1, b) - 1) % bands.count] }
 }
 
@@ -46,7 +50,7 @@ public struct LEDMeter: View {
                 let r = CGRect(x: 0, y: y, width: size.width, height: segH)
                 let on = i < lit
                 let color: Color = i >= amberFrom ? Theme.Palette.warning
-                    : (i >= softFrom ? Color(hex: 0x9BE15D) : Theme.Palette.ready)
+                    : (i >= softFrom ? Color(hex: BuddyTokens.gradeB) : Theme.Palette.ready)
                 ctx.fill(Path(roundedRect: r, cornerRadius: 1), with: .color(on ? color : color.opacity(0.09)))
             }
         }
