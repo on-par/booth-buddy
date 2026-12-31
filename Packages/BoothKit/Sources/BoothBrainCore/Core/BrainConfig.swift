@@ -258,6 +258,20 @@ public struct BrainConfig: Codable, Equatable, Sendable {
         }
     }
 
+    /// Read-only MCP server for an AI app on this Mac. Loopback only, off by default.
+    public struct MCP: Codable, Equatable, Sendable {
+        public var enabled = false
+        /// Screen Buddy uses 7412 and Sound Buddy 7413, so all three can run at once.
+        public var port = 7414
+        /// Bearer token. Generated and persisted when MCP is turned on without one.
+        public var token: String?
+        public init() {}
+        public init(from d: Decoder) throws {
+            let c = try d.container(keyedBy: CodingKeys.self); let z = MCP()
+            enabled = c.v(.enabled, z.enabled); port = c.v(.port, z.port); token = c.v(.token, nil as String?)
+        }
+    }
+
     public var brainName = "Booth Mac"
     public var port = 7777
     public var httpPort = 7778
@@ -289,6 +303,7 @@ public struct BrainConfig: Codable, Equatable, Sendable {
     /// Stable Host id for Bonjour TXT and welcome. Generated per run when unset.
     public var hostId: String?
     public var audio = Audio()
+    public var mcp = MCP()
     /// Hello.role -> permission groups. Missing roles use the built-in defaults; unknown roles act as producer.
     public var permissions: [String: [String]]?
     /// Loopback simulator ports are derived from this base (X32 +23, ProPresenter +1, lighting +600, ATEM +910).
@@ -304,6 +319,7 @@ public struct BrainConfig: Codable, Equatable, Sendable {
         propresenter = c.v(.propresenter, z.propresenter); pco = c.v(.pco, z.pco); atem = c.v(.atem, z.atem)
         lighting = c.v(.lighting, z.lighting)
         role = c.v(.role, z.role); hostId = c.v(.hostId, nil as String?); audio = c.v(.audio, z.audio)
+        mcp = c.v(.mcp, z.mcp)
         permissions = c.v(.permissions, nil as [String: [String]]?); simPortBase = c.v(.simPortBase, z.simPortBase)
     }
 

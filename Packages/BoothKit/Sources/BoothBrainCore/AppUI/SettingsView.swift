@@ -1,10 +1,11 @@
-// Settings window (Cmd-,): General (version, updates, Brain name and ports, talkback timing and arm, listen-in mixes)
+// Settings window (Cmd-,): General (version, updates, Brain name and ports, talkback timing and arm, listen-in mixes, AI access)
 // plus one tab per device (Mixer with Brain audio, ProPresenter, Lightkey, ATEM, PCO) and Experimental.
 // General and the device tabs each edit their own copy and apply only their own keys (see ConfigApplier);
 // every device tab shares one draft. Apply saves and restarts the Brain. A Remote Console sees read-only health.
 import SwiftUI
 import AppKit
 import BoothDesign
+import BoothMCP
 
 public struct SettingsView: View {
     @State private var devices = DeviceDraftModel()
@@ -119,6 +120,14 @@ private struct GeneralSettingsTab: View {
                 }
             }
         }
+        Section("AI access (MCP)") {
+            Text("Let an AI app on this Mac, such as Claude Code, read the booth: console channels, the service plan, the current slide and device status. It can only read, and cannot change anything.")
+                .font(.callout).foregroundStyle(Theme.Palette.text2)
+            Text("The AI app may send what it reads to its AI provider.")
+                .font(.callout).foregroundStyle(Theme.Palette.text2)
+            Toggle("Allow AI apps to read", isOn: $cfg.mcp.enabled)
+            if cfg.mcp.enabled { mcpConnection }
+        }
         Section {
             HStack {
                 Button("Apply") {
@@ -132,6 +141,29 @@ private struct GeneralSettingsTab: View {
                 status
             }
         }
+    }
+
+    /// Copies only what is running: a change shows its buttons after Apply.
+    @ViewBuilder private var mcpConnection: some View {
+        if cfg.mcp == base.mcp, let token = base.mcp.token {
+            LabeledContent("Address", value: MCPEndpoint.url(port: base.mcp.port))
+            HStack {
+                Button("Copy Claude Code command") { copy(MCPEndpoint.setupCommand(port: base.mcp.port, token: token)) }
+                Button("Copy JSON for other apps") { copy(MCPEndpoint.setupJSON(port: base.mcp.port, token: token)) }
+                Button("Make a new key") { cfg.mcp.token = MCPEndpoint.newToken() }
+                    .help("After Apply, disconnects every AI app until you copy the new connection into it")
+            }
+            Text("The copied text contains a private key. Paste it only into your own AI app.")
+                .font(.callout).foregroundStyle(Theme.Palette.text2)
+        } else {
+            Text("Choose Apply, then copy the connection into your AI app.")
+                .font(.callout).foregroundStyle(Theme.Palette.text2)
+        }
+    }
+
+    private func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     @ViewBuilder private var status: some View {
